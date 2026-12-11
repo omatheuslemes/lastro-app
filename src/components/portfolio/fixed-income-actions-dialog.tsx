@@ -44,7 +44,7 @@ export function FixedIncomeActionsDialog({
 }) {
   return (
     <Dialog open={open && asset !== null} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-md">
+      <DialogContent className="sm:max-w-md">
         {open && asset && (
           <FixedIncomeActionsBody
             key={asset.id}
@@ -134,54 +134,56 @@ function FixedIncomeActionsBody({
   return (
     <>
       <DialogHeader>
-        <div className="flex flex-wrap items-center gap-2 pr-6">
-          <DialogTitle className="truncate">{asset.name}</DialogTitle>
-          <Badge variant="outline">{FIXED_INCOME_TYPE_LABELS[asset.type]}</Badge>
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <DialogTitle className="min-w-0 truncate">{asset.name}</DialogTitle>
+          <Badge variant="outline" className="shrink-0">
+            {FIXED_INCOME_TYPE_LABELS[asset.type]}
+          </Badge>
         </div>
-        <DialogDescription>
+        <DialogDescription className="truncate">
           {asset.issuer ? `${asset.issuer} · ` : ""}
           {formatFixedIncomeRate(asset.indexer, asset.rate)}
         </DialogDescription>
       </DialogHeader>
 
       {/* Resumo financeiro */}
-      <div className="grid grid-cols-2 gap-2.5">
-        <div className="rounded-lg border bg-muted/20 p-3">
+      <div className="grid w-full min-w-0 grid-cols-1 gap-2.5 sm:grid-cols-2">
+        <div className="min-w-0 rounded-lg border bg-muted/20 p-3">
           <p className="text-xs text-muted-foreground">Saldo bruto atual</p>
-          <p className="mt-1 text-base font-semibold tracking-tight">
+          <p className="mt-1 truncate text-base font-semibold tracking-tight">
             <Money value={asset.grossBalance} />
           </p>
-          <p className="mt-0.5 text-[11px] text-muted-foreground font-numeric">
+          <p className="mt-0.5 truncate text-[11px] text-muted-foreground font-numeric">
             Aplicado: <Money value={asset.investedAmount} />
           </p>
         </div>
 
-        <div className="rounded-lg border bg-muted/20 p-3">
+        <div className="min-w-0 rounded-lg border bg-muted/20 p-3">
           <p className="text-xs text-muted-foreground">Rendimento bruto</p>
-          <p className="mt-1 text-base font-semibold tracking-tight">
+          <p className="mt-1 truncate text-base font-semibold tracking-tight">
             <Money value={asset.totalGain} signed tone />
           </p>
-          <p className="mt-0.5 text-xs">
+          <p className="mt-0.5 truncate text-xs">
             <Percent value={asset.totalGainPercent} signed tone />
           </p>
         </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-2 rounded-lg border p-3 text-xs">
-        <div>
+      <div className="grid w-full min-w-0 grid-cols-2 gap-2 rounded-lg border p-3 text-xs">
+        <div className="min-w-0">
           <p className="text-muted-foreground">Data da aplicação</p>
-          <p className="mt-0.5 font-medium font-numeric">
+          <p className="mt-0.5 truncate font-medium font-numeric">
             {formatIsoDateBR(asset.appliedAt)}
           </p>
         </div>
-        <div>
+        <div className="min-w-0">
           <p className="text-muted-foreground">Vencimento</p>
-          <p className="mt-0.5 font-medium font-numeric">
+          <p className="mt-0.5 truncate font-medium font-numeric">
             {asset.maturityDate ? formatIsoDateBR(asset.maturityDate) : "Sem vencimento"}
           </p>
         </div>
         {asset.usedRatesUntil && (
-          <div className="col-span-2 border-t pt-2 text-[11px] text-muted-foreground font-numeric">
+          <div className="col-span-2 min-w-0 border-t pt-2 text-[11px] text-muted-foreground font-numeric">
             Rentabilidade calculada com séries BCB até{" "}
             {formatIsoDateBR(asset.usedRatesUntil)}.
           </div>
@@ -189,7 +191,7 @@ function FixedIncomeActionsBody({
       </div>
 
       {asset.notes && (
-        <p className="rounded-md border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
+        <p className="rounded-md border bg-muted/20 px-3 py-2 text-xs break-words text-muted-foreground">
           {asset.notes}
         </p>
       )}
@@ -197,38 +199,48 @@ function FixedIncomeActionsBody({
       <Separator />
 
       {mode === "overview" && (
-        <div className="grid grid-cols-3 gap-2">
-          <Button type="button" variant="outline" onClick={() => onEdit(asset)}>
-            <Pencil className="size-3.5" /> Editar
+        <div className="grid w-full min-w-0 grid-cols-2 gap-2 sm:grid-cols-3">
+          <Button
+            type="button"
+            variant="outline"
+            className="min-w-0"
+            onClick={() => onEdit(asset)}
+          >
+            <Pencil className="size-3.5 shrink-0" /> Editar
           </Button>
           <Button
             type="button"
             variant="outline"
+            className="min-w-0"
             onClick={() => {
               setErrorMsg(null);
               setMode("redeem");
             }}
           >
-            <CheckCircle2 className="size-3.5" /> Resgatar
+            <CheckCircle2 className="size-3.5 shrink-0" /> Resgatar
           </Button>
           <Button
             type="button"
             variant="destructive"
+            className="col-span-2 min-w-0 sm:col-span-1"
             onClick={() => {
               setErrorMsg(null);
               setMode("delete");
             }}
           >
-            <Trash2 className="size-3.5" /> Excluir
+            <Trash2 className="size-3.5 shrink-0" /> Excluir
           </Button>
         </div>
       )}
 
       {mode === "redeem" && (
-        <form onSubmit={handleRedeem} className="space-y-3 rounded-lg border p-3">
+        <form
+          onSubmit={handleRedeem}
+          className="w-full min-w-0 space-y-3 rounded-lg border p-3"
+        >
           <p className="text-xs font-medium">Registrar resgate do título</p>
-          <div className="grid grid-cols-2 gap-2.5">
-            <div className="space-y-1">
+          <div className="grid w-full min-w-0 grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div className="w-full min-w-0 space-y-1">
               <Label htmlFor="redeem-amount" className="text-xs">
                 Valor resgatado (R$)
               </Label>
@@ -237,10 +249,10 @@ function FixedIncomeActionsBody({
                 inputMode="decimal"
                 value={redeemedAmountRaw}
                 onChange={(e) => setRedeemedAmountRaw(e.target.value)}
-                className="h-9 text-base sm:text-sm font-numeric"
+                className="h-9 w-full min-w-0 text-base sm:text-sm font-numeric"
               />
             </div>
-            <div className="space-y-1">
+            <div className="w-full min-w-0 space-y-1">
               <Label htmlFor="redeem-date" className="text-xs">
                 Data do resgate
               </Label>
@@ -249,12 +261,14 @@ function FixedIncomeActionsBody({
                 type="date"
                 value={redeemedAt}
                 onChange={(e) => setRedeemedAt(e.target.value)}
-                className="h-9 text-base sm:text-sm font-numeric"
+                className="h-9 w-full max-w-full min-w-0 appearance-none text-base sm:text-sm font-numeric"
               />
             </div>
           </div>
-          {errorMsg && <p className="text-xs text-destructive">{errorMsg}</p>}
-          <div className="flex justify-end gap-2">
+          {errorMsg && (
+            <p className="text-xs break-words text-destructive">{errorMsg}</p>
+          )}
+          <div className="flex flex-wrap justify-end gap-2">
             <Button
               type="button"
               variant="ghost"
@@ -273,12 +287,14 @@ function FixedIncomeActionsBody({
       )}
 
       {mode === "delete" && (
-        <div className="space-y-3 rounded-lg border border-destructive/30 bg-destructive/10 p-3">
-          <p className="text-xs text-destructive">
+        <div className="w-full min-w-0 space-y-3 rounded-lg border border-destructive/30 bg-destructive/10 p-3">
+          <p className="text-xs break-words text-destructive">
             Tem certeza que deseja excluir este título permanentemente?
           </p>
-          {errorMsg && <p className="text-xs text-destructive">{errorMsg}</p>}
-          <div className="flex justify-end gap-2">
+          {errorMsg && (
+            <p className="text-xs break-words text-destructive">{errorMsg}</p>
+          )}
+          <div className="flex flex-wrap justify-end gap-2">
             <Button
               type="button"
               variant="ghost"

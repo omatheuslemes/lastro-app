@@ -4,7 +4,7 @@ import { PortfolioAutoRefresh } from "@/components/portfolio/portfolio-auto-refr
 import { PortfolioView } from "@/components/portfolio/portfolio-view";
 import { getPortfolioSnapshot } from "@/lib/portfolio/portfolio-service";
 import { PORTFOLIO_CLASS_ORDER, type PortfolioClassKey } from "@/lib/portfolio/types";
-import { createClient } from "@/lib/supabase/server";
+import { getAuthenticatedUser } from "@/lib/supabase/server";
 
 const VALID_CLASS_KEYS = new Set<string>(PORTFOLIO_CLASS_ORDER);
 
@@ -13,11 +13,7 @@ export default async function CarteiraPage({
 }: {
   searchParams: Promise<{ classe?: string | string[] }>;
 }) {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
+  const user = await getAuthenticatedUser();
   if (!user) redirect("/login");
 
   const [snapshot, resolvedParams] = await Promise.all([

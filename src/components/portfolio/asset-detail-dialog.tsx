@@ -43,7 +43,7 @@ export function AssetDetailDialog({
 }) {
   return (
     <Dialog open={open && asset !== null} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-lg">
+      <DialogContent>
         {open && asset && (
           <AssetDetailDialogBody
             key={asset.id}
@@ -136,7 +136,7 @@ function AssetDetailDialogBody({
   return (
     <>
       <DialogHeader>
-        <div className="flex flex-wrap items-center gap-2 pr-6">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <DialogTitle className="font-mono text-lg font-semibold tracking-tight">
             {asset.ticker}
           </DialogTitle>
@@ -149,25 +149,25 @@ function AssetDetailDialogBody({
       </DialogHeader>
 
       {/* Resumo da posição */}
-      <div className="grid grid-cols-2 gap-2.5">
-        <div className="rounded-lg border bg-muted/20 p-3">
+      <div className="grid w-full min-w-0 grid-cols-1 gap-2.5 sm:grid-cols-2">
+        <div className="min-w-0 rounded-lg border bg-muted/20 p-3">
           <p className="text-xs text-muted-foreground">Posição atual</p>
-          <p className="mt-1 text-base font-semibold tracking-tight">
+          <p className="mt-1 truncate text-base font-semibold tracking-tight">
             <Money value={asset.currentValueBrl} />
           </p>
           {isUsd && (
-            <p className="mt-0.5 text-xs text-muted-foreground">
+            <p className="mt-0.5 truncate text-xs text-muted-foreground">
               <Money value={asset.currentValueNative} currency="USD" />
             </p>
           )}
         </div>
 
-        <div className="rounded-lg border bg-muted/20 p-3">
+        <div className="min-w-0 rounded-lg border bg-muted/20 p-3">
           <p className="text-xs text-muted-foreground">Resultado acumulado</p>
-          <p className="mt-1 text-base font-semibold tracking-tight">
+          <p className="mt-1 truncate text-base font-semibold tracking-tight">
             <Money value={asset.gainBrl} signed tone />
           </p>
-          <p className="mt-0.5 text-xs">
+          <p className="mt-0.5 truncate text-xs">
             <Percent value={asset.gainPercent} signed tone />
             {isUsd && (
               <span className="ml-1.5 text-muted-foreground">
@@ -179,25 +179,25 @@ function AssetDetailDialogBody({
       </div>
 
       {/* Métricas detalhadas */}
-      <div className="grid grid-cols-3 gap-2 rounded-lg border p-3 text-xs">
-        <div>
+      <div className="grid w-full min-w-0 grid-cols-2 gap-2.5 rounded-lg border p-3 text-xs sm:grid-cols-3">
+        <div className="min-w-0">
           <p className="text-muted-foreground">Quantidade</p>
-          <p className="mt-0.5 font-medium font-numeric">
+          <p className="mt-0.5 truncate font-medium font-numeric">
             {formatQuantity(asset.quantity)}
           </p>
         </div>
-        <div>
+        <div className="min-w-0">
           <p className="text-muted-foreground">Preço médio</p>
-          <p className="mt-0.5 font-medium">
+          <p className="mt-0.5 truncate font-medium">
             <Money value={asset.averagePrice} currency={asset.currency} />
           </p>
         </div>
-        <div>
+        <div className="col-span-2 min-w-0 border-t pt-2 sm:col-span-1 sm:border-t-0 sm:pt-0">
           <p className="text-muted-foreground">Cotação atual</p>
           {asset.isQuoteMissing ? (
             <p className="mt-0.5 text-muted-foreground">Sem cotação</p>
           ) : (
-            <p className="mt-0.5 font-medium">
+            <p className="mt-0.5 truncate font-medium">
               <Money value={asset.currentPrice} currency={asset.currency} />{" "}
               {asset.changePercent !== null && (
                 <Percent
@@ -213,28 +213,30 @@ function AssetDetailDialogBody({
       </div>
 
       {/* Ações rápidas */}
-      <div className="grid grid-cols-2 gap-2">
+      <div className="grid w-full min-w-0 grid-cols-2 gap-2">
         <Button
           type="button"
           variant="outline"
+          className="min-w-0"
           onClick={() => onQuickTrade(asset, "buy")}
         >
-          <Plus className="size-4" /> Comprar
+          <Plus className="size-4 shrink-0" /> Comprar
         </Button>
         <Button
           type="button"
           variant="outline"
+          className="min-w-0"
           onClick={() => onQuickTrade(asset, "sell")}
         >
-          <Minus className="size-4" /> Vender
+          <Minus className="size-4 shrink-0" /> Vender
         </Button>
       </div>
 
       <Separator />
 
       {/* Histórico de lançamentos */}
-      <div className="space-y-2.5">
-        <div className="flex items-center justify-between">
+      <div className="w-full min-w-0 space-y-2.5">
+        <div className="flex min-w-0 items-center justify-between gap-2">
           <h3 className="text-xs font-semibold tracking-tight uppercase text-muted-foreground">
             Lançamentos
           </h3>
@@ -251,7 +253,7 @@ function AssetDetailDialogBody({
             <Skeleton className="h-12 w-full rounded-lg" />
           </div>
         ) : txError ? (
-          <p className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+          <p className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs break-words text-destructive">
             {txError}
           </p>
         ) : transactions.length === 0 ? (
@@ -259,17 +261,18 @@ function AssetDetailDialogBody({
             Nenhum lançamento encontrado para este ativo.
           </p>
         ) : (
-          <div className="divide-y rounded-lg border">
+          <div className="w-full min-w-0 divide-y rounded-lg border">
             {transactions.map((tx) => {
               const isBuy = tx.type === "buy";
-              const totalNative = Number(tx.quantity) * Number(tx.price);
+              const unitPrice = Number(tx.unit_price);
+              const totalNative = Number(tx.quantity) * unitPrice;
               const isConfirming = confirmDeleteId === tx.id;
               const isDeleting = deletingId === tx.id;
 
               return (
-                <div key={tx.id} className="px-3 py-2.5 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2">
+                <div key={tx.id} className="min-w-0 px-3 py-2.5 text-xs">
+                  <div className="flex min-w-0 items-center justify-between gap-2">
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
                       <span
                         className={cn(
                           "flex size-6 shrink-0 items-center justify-center rounded-md border",
@@ -282,20 +285,20 @@ function AssetDetailDialogBody({
                           <ArrowUpRight className="size-3.5" />
                         )}
                       </span>
-                      <div className="min-w-0">
-                        <p className="font-medium">
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate font-medium">
                           {isBuy ? "Compra" : "Venda"} ·{" "}
                           <span className="font-numeric">
                             {formatQuantity(Number(tx.quantity))}
                           </span>{" "}
                           a{" "}
                           <Money
-                            value={Number(tx.price)}
+                            value={unitPrice}
                             currency={asset.currency}
                           />
                         </p>
-                        <p className="text-[11px] text-muted-foreground font-numeric">
-                          {formatIsoDateBR(tx.traded_at)}
+                        <p className="truncate text-[11px] text-muted-foreground font-numeric">
+                          {formatIsoDateBR(tx.executed_at)}
                           {Number(tx.fees) > 0 && (
                             <>
                               {" "}
@@ -310,7 +313,7 @@ function AssetDetailDialogBody({
                       </div>
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-2">
+                    <div className="flex shrink-0 items-center gap-1.5">
                       <span className="font-medium">
                         <Money value={totalNative} currency={asset.currency} />
                       </span>
@@ -330,7 +333,7 @@ function AssetDetailDialogBody({
                   </div>
 
                   {isConfirming && (
-                    <div className="mt-2 flex items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-1.5">
+                    <div className="mt-2 flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-1.5">
                       <span className="text-[11px] text-destructive">
                         Excluir e recalcular PM?
                       </span>

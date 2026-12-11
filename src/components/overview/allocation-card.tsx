@@ -68,6 +68,7 @@ export function AllocationCard({ groups }: { groups: PortfolioGroup[] }) {
           <Link
             key={group.assetClass}
             href={`/carteira?classe=${group.assetClass}`}
+            prefetch={true}
             className="flex items-center justify-between gap-3 px-3 py-2.5 text-xs transition-colors hover:bg-muted/40"
           >
             <div className="flex min-w-0 items-center gap-2.5">

@@ -5,7 +5,7 @@ import { revalidatePath } from "next/cache";
 import { syncMacroRates } from "@/lib/market/macro-service";
 import { lookupQuote, refreshQuotes } from "@/lib/market/quote-service";
 import { FX_USDBRL_SYMBOL, normalizeAssetSymbol } from "@/lib/market/symbols";
-import { getTodayIsoSaoPaulo } from "@/lib/portfolio/types";
+import { getTodayIsoSaoPaulo, inferFixedIncomeType } from "@/lib/portfolio/types";
 import { createClient } from "@/lib/supabase/server";
 import type {
   AssetClass,
@@ -47,6 +47,86 @@ const VALID_FI_TYPES = new Set<FixedIncomeType>([
 
 const SELL_QUANTITY_EPSILON = 1e-8;
 const QUOTE_FRESH_WINDOW_MS = 30_000;
+const POST_SAVE_QUOTE_TIMEOUT_MS = 5_000;
+
+interface PostgrestErrorLike {
+  code?: string | null;
+  message?: string | null;
+  details?: string | null;
+  hint?: string | null;
+}
+
+/**
+ * Registra o erro completo no log do servidor (code/message/details/hint) e devolve
+ * uma mensagem objetiva para o cliente, sem vazar segredos (nunca inclui chaves/URLs).
+ */
+function reportDbError(
+  scope: string,
+  error: PostgrestErrorLike | null | undefined,
+  userMessage: string,
+): string {
+  console.error(`[portfolio:${scope}]`, {
+    code: error?.code ?? null,
+    message: error?.message ?? null,
+    details: error?.details ?? null,
+    hint: error?.hint ?? null,
+  });
+
+  const code = error?.code ?? "";
+  const rawMessage = (error?.message ?? "").replace(/\s+/g, " ").trim().slice(0, 160);
+
+  let reason: string;
+  switch (code) {
+    case "42501":
+      reason =
+        "permissão negada no banco (RLS/GRANT). Aplique supabase/migrations/20261211_fix_grants.sql no SQL Editor do Supabase";
+      break;
+    case "42703":
+    case "PGRST204":
+    case "PGRST205":
+    case "42P01":
+      reason = "coluna/tabela inexistente no banco (schema divergente do app)";
+      break;
+    case "23502":
+      reason = "campo obrigatório ausente no banco";
+      break;
+    case "23503":
+      reason = "referência inválida (chave estrangeira)";
+      break;
+    case "23505":
+      reason = "registro duplicado (constraint de unicidade)";
+      break;
+    case "23514":
+      reason = "valor recusado por uma constraint do banco";
+      break;
+    case "22P02":
+      reason = "valor inválido para o tipo da coluna";
+      break;
+    case "PGRST116":
+      reason = "mais de um registro encontrado para a mesma chave";
+      break;
+    default:
+      reason = rawMessage || "erro desconhecido do banco";
+  }
+
+  return `${userMessage} Motivo: ${reason}${code ? ` [${code}]` : ""}.`;
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+  return new Promise<T | null>((resolve) => {
+    const timer = setTimeout(() => resolve(null), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(null);
+      },
+    );
+  });
+}
 
 function isPositiveFinite(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value > 0;
@@ -71,20 +151,6 @@ function resolveTradedAtTimestamp(executedAt: string | null | undefined): string
     return new Date().toISOString();
   }
   return `${dateOnly}T12:00:00.000Z`;
-}
-
-function inferFixedIncomeType(name: string, indexer: FixedIncomeIndexer): FixedIncomeType {
-  const upper = name.toUpperCase();
-  if (upper.includes("TESOURO")) {
-    if (upper.includes("SELIC") || indexer === "selic") return "tesouro_selic";
-    if (upper.includes("IPCA") || indexer === "ipca") return "tesouro_ipca";
-    return "tesouro_prefixado";
-  }
-  if (upper.includes("LCI")) return "lci";
-  if (upper.includes("LCA")) return "lca";
-  if (upper.includes("DEBÊNTURE") || upper.includes("DEBENTURE")) return "debenture";
-  if (upper.includes("CDB")) return "cdb";
-  return indexer === "cdi" ? "cdb" : "outro";
 }
 
 function revalidatePortfolioPages() {
@@ -153,21 +219,34 @@ export async function recordVariableTransaction(
     const { ticker, quoteSymbol, currency } = normalized;
     const trimmedName = input.name?.trim() ? input.name.trim() : null;
     const trimmedNotes = input.notes?.trim() ? input.notes.trim() : null;
-    const tradedAt = resolveTradedAtTimestamp(input.executedAt);
+    const executedAt = resolveTradedAtTimestamp(input.executedAt);
 
-    const { data: existingAsset, error: findError } = await supabase
+    // `.limit(1)` (em vez de `.maybeSingle()`) evita o erro PGRST116 caso existam
+    // linhas duplicadas para o mesmo ticker/classe (o banco não garante unicidade).
+    const { data: foundAssets, error: findError } = await supabase
       .from("variable_assets")
       .select("id, name, quantity")
       .eq("user_id", user.id)
       .eq("ticker", ticker)
       .eq("asset_class", input.assetClass)
-      .maybeSingle();
+      .order("created_at", { ascending: true })
+      .limit(1);
 
     if (findError) {
-      return { ok: false, error: "Não foi possível consultar o ativo na carteira." };
+      return {
+        ok: false,
+        error: reportDbError(
+          "find-asset",
+          findError,
+          "Não foi possível consultar o ativo na carteira.",
+        ),
+      };
     }
 
+    const existingAsset = foundAssets?.[0] ?? null;
+
     let assetId: string;
+    let createdNow = false;
     let effectiveQuantity = input.quantity;
     let currentAssetName = existingAsset?.name ?? null;
 
@@ -186,15 +265,22 @@ export async function recordVariableTransaction(
     } else if (existingAsset) {
       assetId = existingAsset.id;
       if (!existingAsset.name && trimmedName) {
-        await supabase
+        const { error: nameError } = await supabase
           .from("variable_assets")
           .update({ name: trimmedName })
           .eq("id", existingAsset.id)
           .eq("user_id", user.id);
-        currentAssetName = trimmedName;
+        if (nameError) {
+          console.error("[portfolio:update-asset-name]", {
+            code: nameError.code,
+            message: nameError.message,
+          });
+        } else {
+          currentAssetName = trimmedName;
+        }
       }
     } else {
-      // Nunca escrevemos quantity/average_price manualmente: o trigger do Postgres calcula.
+      // Nunca escrevemos quantity/average_price/total_invested: o trigger do Postgres calcula.
       const { data: insertedAsset, error: insertAssetError } = await supabase
         .from("variable_assets")
         .insert({
@@ -210,29 +296,47 @@ export async function recordVariableTransaction(
 
       if (insertAssetError || !insertedAsset) {
         if (insertAssetError?.code === "23505") {
-          const { data: retryAsset } = await supabase
+          // Corrida ou unicidade (user_id, ticker): reaproveita o ativo existente.
+          const { data: retryAssets } = await supabase
             .from("variable_assets")
-            .select("id, name")
+            .select("id, name, asset_class")
             .eq("user_id", user.id)
             .eq("ticker", ticker)
-            .eq("asset_class", input.assetClass)
-            .maybeSingle();
+            .limit(5);
 
-          if (retryAsset) {
-            assetId = retryAsset.id;
-            currentAssetName = retryAsset.name;
-          } else {
+          const sameClass = retryAssets?.find((a) => a.asset_class === input.assetClass);
+          if (sameClass) {
+            assetId = sameClass.id;
+            currentAssetName = sameClass.name;
+          } else if (retryAssets && retryAssets.length > 0) {
             return {
               ok: false,
               error: `O ticker ${ticker} já está cadastrado em outra classe na sua carteira.`,
             };
+          } else {
+            return {
+              ok: false,
+              error: reportDbError(
+                "insert-asset",
+                insertAssetError,
+                "Não foi possível registrar o ativo na carteira.",
+              ),
+            };
           }
         } else {
-          return { ok: false, error: "Não foi possível registrar o ativo na carteira." };
+          return {
+            ok: false,
+            error: reportDbError(
+              "insert-asset",
+              insertAssetError,
+              "Não foi possível registrar o ativo na carteira.",
+            ),
+          };
         }
       } else {
         assetId = insertedAsset.id;
         currentAssetName = insertedAsset.name;
+        createdNow = true;
       }
     }
 
@@ -243,60 +347,87 @@ export async function recordVariableTransaction(
         asset_id: assetId,
         type: input.type,
         quantity: effectiveQuantity,
-        price: input.unitPrice,
+        unit_price: input.unitPrice,
         fees,
-        traded_at: tradedAt,
+        executed_at: executedAt,
         notes: trimmedNotes,
       })
       .select("id")
       .single();
 
     if (txError || !txRow) {
+      if (createdNow) {
+        // Evita deixar um ativo "órfão" (sem lançamentos) quando a compra falha.
+        await supabase
+          .from("variable_assets")
+          .delete()
+          .eq("id", assetId)
+          .eq("user_id", user.id);
+      }
+
       const msg = txError?.message?.toLowerCase() ?? "";
       if (msg.includes("insuficiente") || msg.includes("maior") || msg.includes("negative")) {
+        console.error("[portfolio:insert-transaction]", {
+          code: txError?.code ?? null,
+          message: txError?.message ?? null,
+          details: txError?.details ?? null,
+          hint: txError?.hint ?? null,
+        });
         return { ok: false, error: "Quantidade de venda maior que a posição em custódia." };
       }
-      return { ok: false, error: "Não foi possível salvar a movimentação." };
+      return {
+        ok: false,
+        error: reportDbError(
+          "insert-transaction",
+          txError,
+          "Não foi possível salvar a movimentação.",
+        ),
+      };
     }
 
-    // Atualiza cotação se não acabou de ser buscada nos últimos 30s (e garante câmbio para USD).
-    try {
-      const { data: cachedQuote } = await supabase
-        .from("quotes_cache")
-        .select("updated_at")
-        .eq("symbol", quoteSymbol)
-        .maybeSingle();
+    // Atualiza cotação (com teto de tempo) se não foi buscada nos últimos 30s.
+    // Falha externa de cotação nunca invalida o lançamento já persistido.
+    await withTimeout(
+      (async () => {
+        const { data: cachedQuote } = await supabase
+          .from("quotes_cache")
+          .select("updated_at")
+          .eq("symbol", quoteSymbol)
+          .maybeSingle();
 
-      const updatedMs = cachedQuote?.updated_at ? Date.parse(cachedQuote.updated_at) : Number.NaN;
-      const isRecentlyUpdated =
-        Number.isFinite(updatedMs) && Date.now() - updatedMs < QUOTE_FRESH_WINDOW_MS;
+        const updatedMs = cachedQuote?.updated_at
+          ? Date.parse(cachedQuote.updated_at)
+          : Number.NaN;
+        const isRecentlyUpdated =
+          Number.isFinite(updatedMs) && Date.now() - updatedMs < QUOTE_FRESH_WINDOW_MS;
 
-      if (!isRecentlyUpdated) {
-        const lookedUp = await lookupQuote({
-          ticker,
-          assetClass: input.assetClass,
-          force: true,
-        });
+        if (!isRecentlyUpdated) {
+          const lookedUp = await lookupQuote({
+            ticker,
+            assetClass: input.assetClass,
+            force: true,
+          });
 
-        if (!currentAssetName && lookedUp.name) {
-          await supabase
-            .from("variable_assets")
-            .update({ name: lookedUp.name })
-            .eq("id", assetId)
-            .eq("user_id", user.id);
+          if (!currentAssetName && lookedUp.name) {
+            await supabase
+              .from("variable_assets")
+              .update({ name: lookedUp.name })
+              .eq("id", assetId)
+              .eq("user_id", user.id);
+          }
         }
-      }
 
-      if (currency === "USD") {
-        await refreshQuotes({ symbols: [FX_USDBRL_SYMBOL], force: false });
-      }
-    } catch {
-      // Falha externa de cotação não deve invalidar o lançamento já persistido.
-    }
+        if (currency === "USD") {
+          await refreshQuotes({ symbols: [FX_USDBRL_SYMBOL], force: false });
+        }
+      })(),
+      POST_SAVE_QUOTE_TIMEOUT_MS,
+    );
 
     revalidatePortfolioPages();
     return { ok: true, data: { assetId, transactionId: txRow.id } };
-  } catch {
+  } catch (e) {
+    console.error("[portfolio:record-variable-transaction:unexpected]", e);
     return { ok: false, error: "Erro inesperado ao registrar movimentação." };
   }
 }
@@ -339,7 +470,11 @@ export async function deleteVariableTransaction(
     if (deleteError) {
       return {
         ok: false,
-        error: "Não foi possível excluir este lançamento (verifique se o saldo ficaria negativo).",
+        error: reportDbError(
+          "delete-transaction",
+          deleteError,
+          "Não foi possível excluir este lançamento (verifique se o saldo ficaria negativo).",
+        ),
       };
     }
 
@@ -385,14 +520,21 @@ export async function getAssetTransactions(
 
     const { data, error } = await supabase
       .from("transactions")
-      .select("*")
+      .select("id, user_id, asset_id, type, quantity, unit_price, fees, executed_at, notes, created_at")
       .eq("asset_id", assetId)
       .eq("user_id", user.id)
-      .order("traded_at", { ascending: false })
+      .order("executed_at", { ascending: false })
       .order("created_at", { ascending: false });
 
     if (error) {
-      return { ok: false, error: "Não foi possível carregar o histórico de lançamentos." };
+      return {
+        ok: false,
+        error: reportDbError(
+          "list-transactions",
+          error,
+          "Não foi possível carregar o histórico de lançamentos.",
+        ),
+      };
     }
 
     return { ok: true, data: (data ?? []) as Transaction[] };
@@ -591,20 +733,26 @@ export async function createFixedIncomeAsset(
       .insert({
         user_id: user.id,
         name: parsed.name,
-        issuer: parsed.issuer,
-        type: parsed.type,
+        issuer: parsed.issuer ?? "",
         indexer: parsed.indexer,
         rate: parsed.rate,
         invested_amount: parsed.investedAmount,
         applied_at: parsed.appliedAt,
-        maturity_date: parsed.maturityDate,
+        maturity_at: parsed.maturityDate,
         notes: parsed.notes,
       })
       .select("id")
       .single();
 
     if (insertError || !inserted) {
-      return { ok: false, error: "Não foi possível salvar o título de Renda Fixa." };
+      return {
+        ok: false,
+        error: reportDbError(
+          "insert-fixed-income",
+          insertError,
+          "Não foi possível salvar o título de Renda Fixa.",
+        ),
+      };
     }
 
     const warning = await safeSyncMacro(parsed.appliedAt);
@@ -643,13 +791,12 @@ export async function updateFixedIncomeAsset(
       .from("fixed_income_assets")
       .update({
         name: parsed.name,
-        issuer: parsed.issuer,
-        type: parsed.type,
+        issuer: parsed.issuer ?? "",
         indexer: parsed.indexer,
         rate: parsed.rate,
         invested_amount: parsed.investedAmount,
         applied_at: parsed.appliedAt,
-        maturity_date: parsed.maturityDate,
+        maturity_at: parsed.maturityDate,
         notes: parsed.notes,
         updated_at: new Date().toISOString(),
       })
@@ -657,7 +804,14 @@ export async function updateFixedIncomeAsset(
       .eq("user_id", user.id);
 
     if (updateError) {
-      return { ok: false, error: "Não foi possível atualizar o título de Renda Fixa." };
+      return {
+        ok: false,
+        error: reportDbError(
+          "update-fixed-income",
+          updateError,
+          "Não foi possível atualizar o título de Renda Fixa.",
+        ),
+      };
     }
 
     const warning = await safeSyncMacro(parsed.appliedAt);
@@ -706,7 +860,10 @@ export async function redeemFixedIncomeAsset(
       .eq("user_id", user.id);
 
     if (updateError) {
-      return { ok: false, error: "Não foi possível registrar o resgate." };
+      return {
+        ok: false,
+        error: reportDbError("redeem-fixed-income", updateError, "Não foi possível registrar o resgate."),
+      };
     }
 
     revalidatePortfolioPages();
@@ -739,7 +896,14 @@ export async function deleteFixedIncomeAsset(id: string): Promise<ActionResult> 
       .eq("user_id", user.id);
 
     if (deleteError) {
-      return { ok: false, error: "Não foi possível excluir o título de Renda Fixa." };
+      return {
+        ok: false,
+        error: reportDbError(
+          "delete-fixed-income",
+          deleteError,
+          "Não foi possível excluir o título de Renda Fixa.",
+        ),
+      };
     }
 
     revalidatePortfolioPages();

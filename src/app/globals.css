@@ -170,4 +170,26 @@
   a {
     touch-action: manipulation;
   }
+  /* iOS Safari: impede que input[type="date"] force largura intrínseca maior que o container. */
+  input[type="date"] {
+    -webkit-appearance: none;
+    appearance: none;
+    min-width: 0;
+    max-width: 100%;
+  }
+  input[type="date"]::-webkit-date-and-time-value {
+    text-align: left;
+  }
+}
+
+@keyframes nav-progress-indeterminate {
+  0% {
+    transform: translateX(-100%) scaleX(0.25);
+  }
+  50% {
+    transform: translateX(0%) scaleX(0.6);
+  }
+  100% {
+    transform: translateX(100%) scaleX(0.35);
+  }
 }

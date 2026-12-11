@@ -5,13 +5,7 @@ import { getTodayIsoSaoPaulo } from "@/lib/portfolio/types";
 import { createClient } from "@/lib/supabase/server";
 import type { Dividend, Insert, Transaction, VariableAsset } from "@/types/database";
 
-import {
-  buildExternalKey,
-  mapDisplayTypeToDbType,
-  parseDividendNotes,
-  round2,
-  serializeDividendNotes,
-} from "./dividend-meta";
+import { buildExternalKey, round2 } from "./dividend-meta";
 import type { DividendSyncSummary } from "./types";
 
 const LOOKBACK_DAYS = 90;
@@ -82,7 +76,7 @@ export async function syncDividendsForUser(
 
   const { data: assetsData, error: assetsError } = await supabase
     .from("variable_assets")
-    .select("*")
+    .select("id, ticker, quote_symbol, asset_class, currency")
     .eq("user_id", userId)
     .neq("asset_class", "cripto");
 
@@ -95,21 +89,25 @@ export async function syncDividendsForUser(
     };
   }
 
-  const eligibleAssets = assetsData as VariableAsset[];
+  const eligibleAssets = assetsData as Pick<
+    VariableAsset,
+    "id" | "ticker" | "quote_symbol" | "asset_class" | "currency"
+  >[];
   const assetIds = eligibleAssets.map((a) => a.id);
 
   const [txRes, existingDivsRes] = await Promise.all([
     supabase
       .from("transactions")
-      .select("id, user_id, asset_id, type, quantity, price, fees, traded_at, notes, created_at")
+      .select("id, asset_id, type, quantity, executed_at, created_at")
       .eq("user_id", userId)
       .in("asset_id", assetIds)
-      .order("traded_at", { ascending: true })
+      .order("executed_at", { ascending: true })
       .order("created_at", { ascending: true }),
     supabase
       .from("dividends")
-      .select("id, type, notes")
-      .eq("user_id", userId),
+      .select("id, external_key")
+      .eq("user_id", userId)
+      .not("external_key", "is", null),
   ]);
 
   const transactionsByAsset = new Map<
@@ -117,8 +115,11 @@ export async function syncDividendsForUser(
     Array<{ type: "buy" | "sell"; quantity: number; tradedDate: string }>
   >();
 
-  for (const tx of (txRes.data ?? []) as Transaction[]) {
-    const tradedDate = extractSaoPauloIsoDate(tx.traded_at);
+  for (const tx of (txRes.data ?? []) as Pick<
+    Transaction,
+    "id" | "asset_id" | "type" | "quantity" | "executed_at" | "created_at"
+  >[]) {
+    const tradedDate = extractSaoPauloIsoDate(tx.executed_at);
     if (!tradedDate) continue;
 
     const list = transactionsByAsset.get(tx.asset_id);
@@ -157,11 +158,10 @@ export async function syncDividendsForUser(
   const existingExternalKeys = new Set<string>();
   for (const row of (existingDivsRes.data ?? []) as Pick<
     Dividend,
-    "id" | "type" | "notes"
+    "id" | "external_key"
   >[]) {
-    const parsed = parseDividendNotes(row.notes, row.type, "BRL");
-    if (parsed.externalKey) {
-      existingExternalKeys.add(parsed.externalKey);
+    if (row.external_key?.trim()) {
+      existingExternalKeys.add(row.external_key.trim());
     }
   }
 
@@ -169,7 +169,7 @@ export async function syncDividendsForUser(
   const todaySp = getTodayIsoSaoPaulo(now);
   const minWindowIso = addDaysIso(todaySp, -LOOKBACK_DAYS);
 
-  const pendingInserts: Insert<Dividend>[] = [];
+  const pendingInserts: Insert<Dividend, "status" | "source" | "currency">[] = [];
   const failedSymbols: string[] = [];
   let skippedCount = 0;
 
@@ -230,28 +230,24 @@ export async function syncDividendsForUser(
           continue;
         }
 
-        const displayType =
+        const dividendType =
           asset.asset_class === "fii" ? "rendimento_fii" : "dividendo";
 
         pendingInserts.push({
           user_id: userId,
           asset_id: asset.id,
-          type: mapDisplayTypeToDbType(displayType),
-          amount: totalNetAmount,
-          quantity: quantityAtEx,
+          ticker: asset.ticker,
+          dividend_type: dividendType,
+          status: "pending_confirmation",
           ex_date: event.exDate,
-          paid_at: event.exDate,
-          notes: serializeDividendNotes(
-            {
-              status: "pending_confirmation",
-              source: "auto",
-              externalKey,
-              amountPerUnit: event.amount,
-              currency: asset.currency,
-              displayType,
-            },
-            null,
-          ),
+          payment_date: event.exDate,
+          quantity_at_ex: quantityAtEx,
+          amount_per_unit: event.amount,
+          total_net_amount: totalNetAmount,
+          currency: asset.currency,
+          source: "auto",
+          external_key: externalKey,
+          notes: null,
         });
 
         existingExternalKeys.add(externalKey);
@@ -267,6 +263,12 @@ export async function syncDividendsForUser(
       .select("id");
 
     if (insertError) {
+      console.error("[dividends:sync-insert]", {
+        code: insertError.code,
+        message: insertError.message,
+        details: insertError.details,
+        hint: insertError.hint,
+      });
       throw new Error("Não foi possível gravar os novos proventos detectados.");
     }
     newPendingCount = insertedRows?.length ?? pendingInserts.length;

@@ -1,10 +1,10 @@
 import { NextResponse, type NextRequest } from "next/server";
 
+import { stripDividendMetaEnvelope } from "@/lib/dividends/dividend-meta";
 import {
-  parseDividendNotes,
-  stripDividendMetaEnvelope,
-} from "@/lib/dividends/dividend-meta";
-import { DIVIDEND_TYPE_LABELS } from "@/lib/dividends/types";
+  DIVIDEND_TYPE_LABELS,
+  type DividendDisplayType,
+} from "@/lib/dividends/types";
 import { buildCsv, csvDate, csvNumber, type CsvCell } from "@/lib/export/csv";
 import { getPortfolioSnapshot } from "@/lib/portfolio/portfolio-service";
 import {
@@ -12,6 +12,7 @@ import {
   FIXED_INCOME_TYPE_LABELS,
   formatFixedIncomeRate,
   getTodayIsoSaoPaulo,
+  inferFixedIncomeType,
 } from "@/lib/portfolio/types";
 import { createClient } from "@/lib/supabase/server";
 import type {
@@ -101,9 +102,11 @@ async function buildTransactionsCsv(userId: string): Promise<string> {
   const [txRes, variableAssetsRes, fixedAssetsRes] = await Promise.all([
     supabase
       .from("transactions")
-      .select("id, asset_id, type, quantity, price, fees, traded_at, notes, created_at")
+      .select(
+        "id, asset_id, type, quantity, unit_price, fees, executed_at, notes, created_at",
+      )
       .eq("user_id", userId)
-      .order("traded_at", { ascending: false }),
+      .order("executed_at", { ascending: false }),
     supabase
       .from("variable_assets")
       .select("id, ticker, name, asset_class, currency")
@@ -111,7 +114,7 @@ async function buildTransactionsCsv(userId: string): Promise<string> {
     supabase
       .from("fixed_income_assets")
       .select(
-        "id, name, issuer, type, indexer, rate, invested_amount, applied_at, status, redeemed_at, redeemed_amount, notes, created_at, updated_at",
+        "id, name, issuer, indexer, rate, invested_amount, applied_at, status, redeemed_at, redeemed_amount, notes, created_at, updated_at",
       )
       .eq("user_id", userId)
       .order("applied_at", { ascending: false }),
@@ -127,9 +130,9 @@ async function buildTransactionsCsv(userId: string): Promise<string> {
     | "asset_id"
     | "type"
     | "quantity"
-    | "price"
+    | "unit_price"
     | "fees"
-    | "traded_at"
+    | "executed_at"
     | "notes"
     | "created_at"
   >[];
@@ -144,7 +147,6 @@ async function buildTransactionsCsv(userId: string): Promise<string> {
     | "id"
     | "name"
     | "issuer"
-    | "type"
     | "indexer"
     | "rate"
     | "invested_amount"
@@ -188,9 +190,9 @@ async function buildTransactionsCsv(userId: string): Promise<string> {
 
   for (const tx of transactions) {
     const asset = assetsById.get(tx.asset_id);
-    const date = csvDate(tx.traded_at) || csvDate(tx.created_at);
+    const date = csvDate(tx.executed_at) || csvDate(tx.created_at);
     const quantity = Math.max(0, safeFinite(tx.quantity, 0));
-    const price = Math.max(0, safeFinite(tx.price, 0));
+    const price = Math.max(0, safeFinite(tx.unit_price, 0));
     const fees = Math.max(0, safeFinite(tx.fees, 0));
     const subtotal = quantity * price;
     const totalValue =
@@ -199,7 +201,7 @@ async function buildTransactionsCsv(userId: string): Promise<string> {
     movements.push({
       date,
       priority: 1,
-      sortTimestamp: tx.traded_at || tx.created_at,
+      sortTimestamp: tx.executed_at || tx.created_at,
       row: [
         date,
         "Renda Variável",
@@ -224,7 +226,8 @@ async function buildTransactionsCsv(userId: string): Promise<string> {
     const rateLabel = formatFixedIncomeRate(fi.indexer, rate);
     const cleanNotes = fi.notes?.trim() ?? "";
     const combinedNotes = cleanNotes ? `${rateLabel} · ${cleanNotes}` : rateLabel;
-    const classLabel = FIXED_INCOME_TYPE_LABELS[fi.type];
+    const inferredType = inferFixedIncomeType(fi.name, fi.indexer);
+    const classLabel = FIXED_INCOME_TYPE_LABELS[inferredType];
 
     movements.push({
       date: appliedDate,
@@ -296,45 +299,36 @@ async function buildTransactionsCsv(userId: string): Promise<string> {
 async function buildDividendsCsv(userId: string): Promise<string> {
   const supabase = await createClient();
 
-  const [dividendsRes, assetsRes] = await Promise.all([
-    supabase
-      .from("dividends")
-      .select("id, asset_id, type, amount, quantity, ex_date, paid_at, notes, created_at")
-      .eq("user_id", userId)
-      .order("paid_at", { ascending: false })
-      .order("created_at", { ascending: false }),
-    supabase
-      .from("variable_assets")
-      .select("id, ticker, asset_class, currency")
-      .eq("user_id", userId),
-  ]);
+  const { data: dividendsData, error: dividendsError } = await supabase
+    .from("dividends")
+    .select(
+      "id, ticker, dividend_type, status, ex_date, payment_date, quantity_at_ex, amount_per_unit, total_net_amount, currency, source, notes, created_at",
+    )
+    .eq("user_id", userId)
+    .eq("status", "confirmed")
+    .order("payment_date", { ascending: false })
+    .order("created_at", { ascending: false });
 
-  if (dividendsRes.error || assetsRes.error) {
+  if (dividendsError) {
     throw new Error("Falha ao consultar histórico de proventos.");
   }
 
-  const rawDividends = (dividendsRes.data ?? []) as Pick<
+  const rawDividends = (dividendsData ?? []) as Pick<
     Dividend,
     | "id"
-    | "asset_id"
-    | "type"
-    | "amount"
-    | "quantity"
+    | "ticker"
+    | "dividend_type"
+    | "status"
     | "ex_date"
-    | "paid_at"
+    | "payment_date"
+    | "quantity_at_ex"
+    | "amount_per_unit"
+    | "total_net_amount"
+    | "currency"
+    | "source"
     | "notes"
     | "created_at"
   >[];
-
-  const assets = (assetsRes.data ?? []) as Pick<
-    VariableAsset,
-    "id" | "ticker" | "asset_class" | "currency"
-  >[];
-
-  const assetsById = new Map<string, (typeof assets)[number]>();
-  for (const asset of assets) {
-    assetsById.set(asset.id, asset);
-  }
 
   const headers = [
     "Data_Pagamento",
@@ -358,27 +352,22 @@ async function buildDividendsCsv(userId: string): Promise<string> {
   const confirmedRows: ConfirmedDividendRow[] = [];
 
   for (const row of rawDividends) {
-    const asset = assetsById.get(row.asset_id);
-    const fallbackCurrency = asset?.currency ?? "BRL";
-    const meta = parseDividendNotes(
-      row.notes,
-      row.type,
-      fallbackCurrency,
-      asset?.asset_class,
-    );
-
-    if (meta.status !== "confirmed") {
-      continue;
-    }
-
-    const paymentDate = csvDate(row.paid_at) || csvDate(row.created_at);
+    const paymentDate = csvDate(row.payment_date) || csvDate(row.created_at);
     const exDate = csvDate(row.ex_date);
     const quantityAtEx =
-      row.quantity !== null && row.quantity !== undefined
-        ? safeFinite(row.quantity, 0)
+      row.quantity_at_ex !== null && row.quantity_at_ex !== undefined
+        ? safeFinite(row.quantity_at_ex, 0)
         : 0;
-    const totalNetAmount = Math.max(0, safeFinite(row.amount, 0));
-    const cleanObservacoes = stripDividendMetaEnvelope(meta.userNotes) ?? "";
+    const amountPerUnit =
+      row.amount_per_unit !== null && row.amount_per_unit !== undefined
+        ? safeFinite(row.amount_per_unit, 0)
+        : 0;
+    const totalNetAmount = Math.max(0, safeFinite(row.total_net_amount, 0));
+    const cleanObservacoes = stripDividendMetaEnvelope(row.notes) ?? "";
+    const displayType: DividendDisplayType =
+      row.dividend_type in DIVIDEND_TYPE_LABELS
+        ? (row.dividend_type as DividendDisplayType)
+        : "dividendo";
 
     confirmedRows.push({
       paymentDate,
@@ -386,15 +375,15 @@ async function buildDividendsCsv(userId: string): Promise<string> {
       row: [
         paymentDate,
         exDate,
-        asset?.ticker ?? "ATIVO",
-        DIVIDEND_TYPE_LABELS[meta.displayType],
-        meta.source === "auto" ? "Automático" : "Manual",
-        meta.currency,
+        row.ticker || "ATIVO",
+        DIVIDEND_TYPE_LABELS[displayType],
+        row.source === "auto" ? "Automático" : "Manual",
+        row.currency,
         quantityAtEx > 0
           ? csvNumber(quantityAtEx, { minDecimals: 0, maxDecimals: 8 })
           : "",
-        meta.amountPerUnit !== null && meta.amountPerUnit > 0
-          ? csvNumber(meta.amountPerUnit, { minDecimals: 2, maxDecimals: 6 })
+        amountPerUnit > 0
+          ? csvNumber(amountPerUnit, { minDecimals: 2, maxDecimals: 6 })
           : "",
         csvNumber(totalNetAmount, { minDecimals: 2, maxDecimals: 2 }),
         cleanObservacoes,

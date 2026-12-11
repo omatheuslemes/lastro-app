@@ -85,6 +85,7 @@ export function TopPositionsCard({
 
         <Link
           href="/carteira"
+          prefetch={true}
           className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
         >
           Ver carteira completa
@@ -97,6 +98,7 @@ export function TopPositionsCard({
           <Link
             key={row.id}
             href={row.href}
+            prefetch={true}
             className="flex items-center justify-between gap-3 px-3 py-2.5 text-xs transition-colors hover:bg-muted/40"
           >
             <div className="min-w-0 flex-1">

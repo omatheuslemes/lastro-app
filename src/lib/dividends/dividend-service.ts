@@ -1,14 +1,14 @@
 import "server-only";
 
-import { refreshQuotes } from "@/lib/market/quote-service";
 import { FX_USDBRL_SYMBOL } from "@/lib/market/symbols";
 import { getTodayIsoSaoPaulo } from "@/lib/portfolio/types";
 import { createClient } from "@/lib/supabase/server";
 import type { Dividend, QuoteCacheRow, VariableAsset } from "@/types/database";
 
-import { parseDividendNotes, round2 } from "./dividend-meta";
+import { round2, stripDividendMetaEnvelope } from "./dividend-meta";
 import type {
   DividendAssetOption,
+  DividendDisplayType,
   DividendItem,
   DividendsOverview,
   MonthlyDividendPoint,
@@ -29,9 +29,24 @@ const MONTH_ABBR_PT = [
   "Dez",
 ] as const;
 
+const VALID_DISPLAY_TYPES = new Set<DividendDisplayType>([
+  "dividendo",
+  "rendimento_fii",
+  "jcp",
+  "bonificacao",
+  "outro",
+]);
+
 function safeFinite(value: unknown, fallback = 0): number {
   const num = typeof value === "number" ? value : Number(value);
   return Number.isFinite(num) ? num : fallback;
+}
+
+function normalizeDisplayType(raw: unknown): DividendDisplayType {
+  if (typeof raw === "string" && VALID_DISPLAY_TYPES.has(raw as DividendDisplayType)) {
+    return raw as DividendDisplayType;
+  }
+  return "dividendo";
 }
 
 function buildLast12MonthBuckets(todayIso: string): MonthlyDividendPoint[] {
@@ -68,9 +83,12 @@ export async function getDividendsOverview(
   const [dividendsRes, assetsRes, fxRes] = await Promise.all([
     supabase
       .from("dividends")
-      .select("*")
+      .select(
+        "id, asset_id, ticker, dividend_type, status, ex_date, payment_date, quantity_at_ex, amount_per_unit, total_net_amount, currency, source, notes, created_at",
+      )
       .eq("user_id", userId)
-      .order("paid_at", { ascending: false })
+      .neq("status", "dismissed")
+      .order("payment_date", { ascending: false })
       .order("created_at", { ascending: false }),
     supabase
       .from("variable_assets")
@@ -79,58 +97,47 @@ export async function getDividendsOverview(
       .order("ticker", { ascending: true }),
     supabase
       .from("quotes_cache")
-      .select("*")
+      .select("symbol, price")
       .eq("symbol", FX_USDBRL_SYMBOL)
       .maybeSingle(),
   ]);
 
-  const rawDividends = (dividendsRes.data ?? []) as Dividend[];
+  const rawDividends = (dividendsRes.data ?? []) as Pick<
+    Dividend,
+    | "id"
+    | "asset_id"
+    | "ticker"
+    | "dividend_type"
+    | "status"
+    | "ex_date"
+    | "payment_date"
+    | "quantity_at_ex"
+    | "amount_per_unit"
+    | "total_net_amount"
+    | "currency"
+    | "source"
+    | "notes"
+    | "created_at"
+  >[];
+
   const assets = (assetsRes.data ?? []) as Pick<
     VariableAsset,
     "id" | "ticker" | "name" | "asset_class" | "currency" | "quantity"
   >[];
 
   const assetsById = new Map<string, (typeof assets)[number]>();
+  const assetsByTicker = new Map<string, (typeof assets)[number]>();
   for (const asset of assets) {
     assetsById.set(asset.id, asset);
+    assetsByTicker.set(asset.ticker.trim().toUpperCase(), asset);
   }
 
-  // Verifica se há proventos ativos (não descartados) em USD para decidir busca de FX.
-  let hasActiveUsdDividend = false;
-  const parsedRows = rawDividends.map((row) => {
-    const asset = assetsById.get(row.asset_id);
-    const fallbackCurrency = asset?.currency ?? "BRL";
-    const meta = parseDividendNotes(
-      row.notes,
-      row.type,
-      fallbackCurrency,
-      asset?.asset_class,
-    );
-    if (meta.status !== "dismissed" && meta.currency === "USD") {
-      hasActiveUsdDividend = true;
-    }
-    return { row, asset, meta };
-  });
+  const hasActiveUsdDividend = rawDividends.some(
+    (row) => row.status !== "dismissed" && row.currency === "USD",
+  );
 
-  let fxRow = (fxRes.data as QuoteCacheRow | null) ?? null;
-  if (
-    hasActiveUsdDividend &&
-    (!fxRow || !Number.isFinite(Number(fxRow.price)) || Number(fxRow.price) <= 0)
-  ) {
-    try {
-      const refreshed = await refreshQuotes({
-        symbols: [FX_USDBRL_SYMBOL],
-        force: false,
-      });
-      const nextFx = refreshed.quotes[FX_USDBRL_SYMBOL];
-      if (nextFx && Number.isFinite(Number(nextFx.price)) && Number(nextFx.price) > 0) {
-        fxRow = nextFx;
-      }
-    } catch {
-      // Sem fallback rígido: marca missingFxRate se indisponível.
-    }
-  }
-
+  // NUNCA chama API externa (refreshQuotes) no SSR: usa apenas o cache disponível.
+  const fxRow = (fxRes.data as Pick<QuoteCacheRow, "symbol" | "price"> | null) ?? null;
   const rawFxPrice = fxRow ? safeFinite(fxRow.price, 0) : 0;
   const usdBrlRate = rawFxPrice > 0 ? rawFxPrice : null;
   const missingFxRate = hasActiveUsdDividend && usdBrlRate === null;
@@ -138,21 +145,31 @@ export async function getDividendsOverview(
   const pendingQueue: DividendItem[] = [];
   const confirmedList: DividendItem[] = [];
 
-  for (const { row, asset, meta } of parsedRows) {
-    if (meta.status === "dismissed") continue;
+  for (const row of rawDividends) {
+    if (row.status === "dismissed") continue;
 
-    const totalNetAmount = Math.max(0, safeFinite(row.amount, 0));
-    const fxMultiplier = meta.currency === "USD" ? (usdBrlRate ?? 0) : 1;
+    const asset =
+      (row.asset_id ? assetsById.get(row.asset_id) : undefined) ??
+      assetsByTicker.get((row.ticker ?? "").trim().toUpperCase());
+
+    const currency = row.currency === "USD" ? "USD" : (asset?.currency ?? "BRL");
+    const totalNetAmount = Math.max(0, safeFinite(row.total_net_amount, 0));
+    const fxMultiplier = currency === "USD" ? (usdBrlRate ?? 0) : 1;
     const totalNetAmountBrl = round2(totalNetAmount * fxMultiplier);
 
     const quantityAtEx =
-      row.quantity !== null && row.quantity !== undefined
-        ? safeFinite(row.quantity, 0)
+      row.quantity_at_ex !== null && row.quantity_at_ex !== undefined
+        ? safeFinite(row.quantity_at_ex, 0)
+        : null;
+
+    const amountPerUnit =
+      row.amount_per_unit !== null && row.amount_per_unit !== undefined
+        ? safeFinite(row.amount_per_unit, 0)
         : null;
 
     const paymentDate =
-      typeof row.paid_at === "string" && row.paid_at.trim()
-        ? row.paid_at.slice(0, 10)
+      typeof row.payment_date === "string" && row.payment_date.trim()
+        ? row.payment_date.slice(0, 10)
         : row.created_at.slice(0, 10);
 
     const exDate =
@@ -162,25 +179,25 @@ export async function getDividendsOverview(
 
     const item: DividendItem = {
       id: row.id,
-      assetId: row.asset_id,
-      ticker: asset?.ticker ?? "ATIVO",
+      assetId: row.asset_id ?? asset?.id ?? "",
+      ticker: row.ticker?.trim() || asset?.ticker || "ATIVO",
       assetName: asset?.name ?? null,
       assetClass: asset?.asset_class ?? "acao_br",
-      dividendType: meta.displayType,
-      status: meta.status,
-      source: meta.source,
+      dividendType: normalizeDisplayType(row.dividend_type),
+      status: row.status,
+      source: row.source === "auto" ? "auto" : "manual",
       exDate,
       paymentDate,
       quantityAtEx: quantityAtEx && quantityAtEx > 0 ? quantityAtEx : null,
-      amountPerUnit: meta.amountPerUnit,
+      amountPerUnit: amountPerUnit && amountPerUnit > 0 ? amountPerUnit : null,
       totalNetAmount,
       totalNetAmountBrl,
-      currency: meta.currency,
-      notes: meta.userNotes,
+      currency,
+      notes: stripDividendMetaEnvelope(row.notes),
       createdAt: row.created_at,
     };
 
-    if (meta.status === "pending_confirmation") {
+    if (row.status === "pending_confirmation") {
       pendingQueue.push(item);
     } else {
       confirmedList.push(item);

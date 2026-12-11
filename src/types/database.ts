@@ -42,7 +42,11 @@ export type FixedIncomeIndexer = "prefixado" | "cdi" | "ipca" | "selic";
 
 export type FixedIncomeStatus = "active" | "redeemed";
 
-export type DividendType = "dividendo" | "jcp" | "rendimento";
+export type DividendType = "dividendo" | "jcp" | "rendimento_fii" | "bonificacao" | "outro";
+
+export type DividendStatusDb = "pending_confirmation" | "confirmed" | "dismissed";
+
+export type DividendSourceDb = "auto" | "manual";
 
 /**
  * Códigos oficiais das séries SGS do Banco Central:
@@ -92,7 +96,10 @@ export interface UserSettings {
   updated_at: string;
 }
 
-/** Ativo de renda variável (ações, FIIs, ETFs, BDRs, stocks, cripto). */
+/**
+ * Ativo de renda variável (ações, FIIs, ETFs, BDRs, stocks, cripto).
+ * `quantity`, `average_price` e `total_invested` são mantidos pelo trigger do banco.
+ */
 export interface VariableAsset {
   id: string;
   user_id: string;
@@ -103,7 +110,7 @@ export interface VariableAsset {
   currency: Currency;
   quantity: number;
   average_price: number;
-  notes: string | null;
+  total_invested: number;
   created_at: string;
   updated_at: string;
 }
@@ -115,26 +122,28 @@ export interface Transaction {
   asset_id: string;
   type: TransactionType;
   quantity: number;
-  price: number;
+  unit_price: number;
   fees: number;
-  traded_at: string;
+  executed_at: string;
   notes: string | null;
   created_at: string;
 }
 
-/** Ativo de renda fixa. */
+/**
+ * Ativo de renda fixa. O banco NÃO possui coluna `type`: o tipo de exibição
+ * (CDB, LCI, Tesouro...) é inferido do nome em tempo de leitura.
+ */
 export interface FixedIncomeAsset {
   id: string;
   user_id: string;
   name: string;
-  issuer: string | null;
-  type: FixedIncomeType;
+  issuer: string;
   indexer: FixedIncomeIndexer;
   /** Taxa contratada (ex.: 12.5 = 12,5% a.a. ou 110 = 110% do CDI). */
   rate: number;
   invested_amount: number;
   applied_at: string;
-  maturity_date: string | null;
+  maturity_at: string | null;
   status: FixedIncomeStatus;
   redeemed_at: string | null;
   redeemed_amount: number | null;
@@ -143,18 +152,25 @@ export interface FixedIncomeAsset {
   updated_at: string;
 }
 
-/** Proventos recebidos (dividendos, JCP, rendimentos de FII). */
+/** Proventos (dividendos, JCP, rendimentos de FII) — fila de confirmação + histórico. */
 export interface Dividend {
   id: string;
   user_id: string;
-  asset_id: string;
-  type: DividendType;
-  amount: number;
-  quantity: number | null;
+  asset_id: string | null;
+  ticker: string;
+  dividend_type: DividendType;
+  status: DividendStatusDb;
   ex_date: string | null;
-  paid_at: string;
+  payment_date: string;
+  quantity_at_ex: number | null;
+  amount_per_unit: number | null;
+  total_net_amount: number;
+  currency: Currency;
+  source: DividendSourceDb;
+  external_key: string | null;
   notes: string | null;
   created_at: string;
+  updated_at: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -195,10 +211,13 @@ export interface Database {
       quotes_cache: TableDef<QuotesCache>;
       macro_rates_cache: TableDef<MacroRatesCache>;
       user_settings: TableDef<UserSettings, "theme" | "hide_balances">;
-      variable_assets: TableDef<VariableAsset, "currency" | "quantity" | "average_price">;
-      transactions: TableDef<Transaction, "fees">;
+      variable_assets: TableDef<
+        VariableAsset,
+        "currency" | "quantity" | "average_price" | "total_invested"
+      >;
+      transactions: TableDef<Transaction, "fees" | "executed_at">;
       fixed_income_assets: TableDef<FixedIncomeAsset, "status">;
-      dividends: TableDef<Dividend>;
+      dividends: TableDef<Dividend, "status" | "source" | "currency">;
     };
     Views: Record<string, never>;
     Functions: Record<string, never>;
@@ -206,3 +225,4 @@ export interface Database {
     CompositeTypes: Record<string, never>;
   };
 }
+

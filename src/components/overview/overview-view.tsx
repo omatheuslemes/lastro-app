@@ -77,7 +77,7 @@ export function OverviewView({
             asChild
             className="flex-1 sm:flex-initial"
           >
-            <Link href="/carteira">
+            <Link href="/carteira" prefetch={true}>
               Carteira
               <ArrowRight className="size-3.5" />
             </Link>
@@ -186,7 +186,7 @@ export function OverviewView({
                   Proventos no Mês
                 </p>
                 {pendingDividendsCount > 0 && (
-                  <Link href="/proventos">
+                  <Link href="/proventos" prefetch={true}>
                     <Badge
                       variant="outline"
                       className="h-4 border-gain/40 px-1.5 text-[10px] text-gain hover:bg-gain/10 font-numeric"
@@ -205,6 +205,7 @@ export function OverviewView({
               </p>
               <Link
                 href="/proventos"
+                prefetch={true}
                 className="inline-flex items-center gap-1 truncate text-xs text-muted-foreground transition-colors hover:text-foreground"
               >
                 Ver proventos

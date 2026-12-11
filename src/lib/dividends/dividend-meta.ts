@@ -44,26 +44,15 @@ export function round2(value: number): number {
 }
 
 export function mapDisplayTypeToDbType(displayType: DividendDisplayType): DividendType {
-  switch (displayType) {
-    case "dividendo":
-      return "dividendo";
-    case "jcp":
-      return "jcp";
-    case "rendimento_fii":
-    case "bonificacao":
-    case "outro":
-      return "rendimento";
-  }
+  return displayType;
 }
 
 export function mapDbTypeToDisplayType(
   dbType: DividendType,
   assetClass?: AssetClass | null,
 ): DividendDisplayType {
-  if (dbType === "dividendo") return "dividendo";
-  if (dbType === "jcp") return "jcp";
-  if (assetClass === "fii") return "rendimento_fii";
-  return "rendimento_fii";
+  if (dbType === "dividendo" && assetClass === "fii") return "rendimento_fii";
+  return dbType;
 }
 
 export function buildExternalKey(

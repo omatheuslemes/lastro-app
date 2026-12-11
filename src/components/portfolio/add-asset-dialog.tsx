@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronDown, Loader2, RefreshCw, Search } from "lucide-react";
+import { ChevronDown, Loader2, RefreshCw } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -10,6 +10,7 @@ import {
   recordVariableTransaction,
   updateFixedIncomeAsset,
 } from "@/app/actions/portfolio";
+import { TickerCombobox } from "@/components/portfolio/ticker-combobox";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -128,7 +129,7 @@ export function AddAssetDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-lg">
+      <DialogContent>
         {open && (
           <AddAssetDialogBody
             key={formKey}
@@ -254,7 +255,11 @@ function AddAssetDialogBody({
     async (
       rawTicker: string,
       targetClass: AssetClass,
-      options?: { forceRefresh?: boolean; skipIfAlreadyLookedUp?: boolean },
+      options?: {
+        forceRefresh?: boolean;
+        skipIfAlreadyLookedUp?: boolean;
+        fallbackName?: string | null;
+      },
     ) => {
       const cleaned = rawTicker.trim().toUpperCase().replace(/\s+/g, "");
       if (!cleaned) {
@@ -304,7 +309,7 @@ function AddAssetDialogBody({
 
         const resolvedCurrency =
           data.currency ?? ASSET_CLASS_META[targetClass].defaultCurrency;
-        const resolvedName = data.name ?? null;
+        const resolvedName = data.name || options?.fallbackName || null;
 
         setAssetName(resolvedName);
         setUnitPriceRaw(formatPriceForInput(data.quote.price));
@@ -371,7 +376,7 @@ function AddAssetDialogBody({
 
     const cleanedTicker = ticker.trim().toUpperCase();
     if (!cleanedTicker) {
-      setRvError("Informe o ticker do ativo.");
+      setRvError("Selecione ou informe o ticker do ativo.");
       return;
     }
 
@@ -499,7 +504,7 @@ function AddAssetDialogBody({
   return (
     <>
       <DialogHeader>
-        <DialogTitle>
+        <DialogTitle className="truncate">
           {isEditingFixed
             ? "Editar Renda Fixa"
             : isAssetLocked
@@ -516,22 +521,26 @@ function AddAssetDialogBody({
       <Tabs
         value={activeTab}
         onValueChange={(value) => setActiveTab(value as "rv" | "rf")}
+        className="w-full min-w-0"
       >
         {!isEditingFixed && !isAssetLocked && (
-          <TabsList className="grid w-full grid-cols-2">
+          <TabsList className="grid w-full min-w-0 grid-cols-2">
             <TabsTrigger value="rv">Renda Variável</TabsTrigger>
             <TabsTrigger value="rf">Renda Fixa</TabsTrigger>
           </TabsList>
         )}
 
         {/* -------------------- RENDA VARIÁVEL -------------------- */}
-        <TabsContent value="rv" className={cn(!isEditingFixed && !isAssetLocked && "mt-3")}>
-          <form onSubmit={handleSubmitRv} className="space-y-4">
+        <TabsContent
+          value="rv"
+          className={cn("min-w-0", !isEditingFixed && !isAssetLocked && "mt-3")}
+        >
+          <form onSubmit={handleSubmitRv} className="w-full min-w-0 space-y-3.5">
             {/* Toggle segmentado Compra / Venda */}
             <div
               role="radiogroup"
               aria-label="Tipo de operação"
-              className="grid grid-cols-2 rounded-lg border bg-muted p-0.5"
+              className="grid w-full min-w-0 grid-cols-2 rounded-lg border bg-muted p-0.5"
             >
               {(
                 [
@@ -551,7 +560,7 @@ function AddAssetDialogBody({
                       setRvError(null);
                     }}
                     className={cn(
-                      "h-8 rounded-md text-sm font-medium transition-colors",
+                      "h-8 min-w-0 truncate rounded-md px-2 text-sm font-medium transition-colors",
                       active
                         ? "border border-border bg-card text-foreground"
                         : "text-muted-foreground hover:text-foreground",
@@ -563,113 +572,100 @@ function AddAssetDialogBody({
               })}
             </div>
 
-            {/* Classe + Ticker */}
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
-                <Label htmlFor="rv-class">Classe</Label>
-                <Select
-                  value={assetClass}
-                  disabled={isAssetLocked}
-                  onValueChange={(val) => {
-                    const nextClass = val as AssetClass;
-                    setAssetClass(nextClass);
-                    lastLookedUpKeyRef.current = "";
-                    if (ticker.trim()) {
-                      void runLookup(ticker, nextClass, { forceRefresh: true });
-                    } else {
-                      setLookupState({ status: "idle" });
-                    }
-                  }}
-                >
-                  <SelectTrigger id="rv-class" className="h-9 w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {VARIABLE_ASSET_CLASSES.map((cls) => (
-                      <SelectItem key={cls} value={cls}>
-                        {ASSET_CLASS_META[cls].singularLabel}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
+            {/* Classe do ativo */}
+            <div className="w-full min-w-0 space-y-1.5">
+              <Label htmlFor="rv-class">Classe</Label>
+              <Select
+                value={assetClass}
+                disabled={isAssetLocked}
+                onValueChange={(val) => {
+                  const nextClass = val as AssetClass;
+                  setAssetClass(nextClass);
+                  abortOngoingLookup();
+                  lastLookedUpKeyRef.current = "";
+                  setTicker("");
+                  setAssetName(null);
+                  setUnitPriceRaw("");
+                  setLookupState({ status: "idle" });
+                  setRvError(null);
+                }}
+              >
+                <SelectTrigger id="rv-class" className="h-9 w-full min-w-0">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {VARIABLE_ASSET_CLASSES.map((cls) => (
+                    <SelectItem key={cls} value={cls}>
+                      {ASSET_CLASS_META[cls].singularLabel}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
 
-              <div className="space-y-1.5">
-                <Label htmlFor="rv-ticker">Ticker</Label>
-                <div className="flex gap-1.5">
-                  <Input
-                    id="rv-ticker"
-                    value={ticker}
-                    disabled={isAssetLocked}
-                    onChange={(e) => {
-                      const upper = e.target.value.toUpperCase();
-                      setTicker(upper);
-                      if (!upper.trim()) {
-                        lastLookedUpKeyRef.current = "";
-                        setLookupState({ status: "idle" });
-                      }
-                    }}
-                    onBlur={() => {
-                      if (!isAssetLocked && ticker.trim()) {
-                        void runLookup(ticker, assetClass, {
-                          forceRefresh: true,
-                          skipIfAlreadyLookedUp: true,
-                        });
-                      }
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        if (ticker.trim()) {
-                          void runLookup(ticker, assetClass, { forceRefresh: true });
-                        }
-                      }
-                    }}
-                    placeholder={ASSET_CLASS_META[assetClass].placeholder}
-                    autoCapitalize="characters"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    className="h-9 font-mono uppercase"
-                  />
-                  <Button
+            {/* Ticker Combobox com catálogo instantâneo + busca remota */}
+            <div className="w-full min-w-0 space-y-1.5">
+              <div className="flex min-w-0 items-center justify-between gap-2">
+                <Label htmlFor="rv-ticker">Ticker / Ativo</Label>
+                {ticker.trim() && (
+                  <button
                     type="button"
-                    variant="outline"
-                    size="icon"
-                    className="size-9 shrink-0"
-                    disabled={!ticker.trim() || lookupState.status === "loading"}
+                    disabled={lookupState.status === "loading"}
                     onClick={() =>
-                      void runLookup(ticker, assetClass, { forceRefresh: true })
+                      void runLookup(ticker, assetClass, {
+                        forceRefresh: true,
+                        fallbackName: assetName,
+                      })
                     }
-                    aria-label="Buscar cotação"
+                    className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50"
                   >
                     {lookupState.status === "loading" ? (
-                      <Loader2 className="size-4 animate-spin" />
-                    ) : lookupState.status === "found" ? (
-                      <RefreshCw className="size-4" />
+                      <Loader2 className="size-3 animate-spin" />
                     ) : (
-                      <Search className="size-4" />
+                      <RefreshCw className="size-3" />
                     )}
-                  </Button>
-                </div>
+                    Atualizar cotação
+                  </button>
+                )}
               </div>
+
+              <TickerCombobox
+                id="rv-ticker"
+                assetClass={assetClass}
+                value={ticker}
+                selectedName={assetName}
+                disabled={isAssetLocked}
+                placeholder={ASSET_CLASS_META[assetClass].placeholder}
+                onSelect={({ ticker: nextTicker, name: nextName }) => {
+                  setTicker(nextTicker);
+                  setAssetName(nextName);
+                  setRvError(null);
+                  void runLookup(nextTicker, assetClass, {
+                    forceRefresh: true,
+                    fallbackName: nextName,
+                  });
+                }}
+              />
             </div>
 
             {/* Feedback inline da cotação */}
             {lookupState.status === "loading" && (
-              <div className="flex items-center gap-2 rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-                <Loader2 className="size-3.5 animate-spin" />
-                Buscando cotação atual de {ticker.trim().toUpperCase()}...
+              <div className="flex min-w-0 items-center gap-2 rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+                <Loader2 className="size-3.5 shrink-0 animate-spin" />
+                <span className="min-w-0 truncate">
+                  Buscando cotação atual de {ticker.trim().toUpperCase()}...
+                </span>
               </div>
             )}
 
             {lookupState.status === "found" && (
-              <div className="flex items-center justify-between gap-2 rounded-md border bg-muted/30 px-3 py-2 text-xs">
-                <div className="min-w-0">
-                  <span className="font-medium text-foreground">
+              <div className="flex min-w-0 items-center justify-between gap-2 rounded-md border bg-muted/30 px-3 py-2 text-xs">
+                <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                  <span className="shrink-0 font-mono font-semibold text-foreground">
                     {lookupState.ticker}
                   </span>
                   {lookupState.name && (
-                    <span className="ml-1.5 truncate text-muted-foreground">
+                    <span className="min-w-0 truncate text-muted-foreground">
                       · {lookupState.name}
                     </span>
                   )}
@@ -681,15 +677,15 @@ function AddAssetDialogBody({
             )}
 
             {lookupState.status === "not_found" && (
-              <div className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+              <div className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs break-words text-muted-foreground">
                 {lookupState.message}
               </div>
             )}
 
             {/* Quantidade e Preço unitário */}
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
+            <div className="grid w-full min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="w-full min-w-0 space-y-1.5">
+                <div className="flex min-w-0 items-center justify-between gap-2">
                   <Label htmlFor="rv-quantity">Quantidade</Label>
                   {txType === "sell" &&
                     variablePreset?.heldQuantity !== null &&
@@ -702,7 +698,7 @@ function AddAssetDialogBody({
                             String(variablePreset.heldQuantity).replace(".", ","),
                           )
                         }
-                        className="text-[11px] font-medium text-muted-foreground underline underline-offset-2 hover:text-foreground font-numeric"
+                        className="shrink-0 text-[11px] font-medium text-muted-foreground underline underline-offset-2 hover:text-foreground font-numeric"
                       >
                         Máx: {formatQuantity(variablePreset.heldQuantity)}
                       </button>
@@ -714,11 +710,11 @@ function AddAssetDialogBody({
                   placeholder={assetClass === "cripto" ? "0,0025" : "100"}
                   value={quantityRaw}
                   onChange={(e) => setQuantityRaw(e.target.value)}
-                  className="h-9 font-numeric"
+                  className="h-9 w-full min-w-0 font-numeric"
                 />
               </div>
 
-              <div className="space-y-1.5">
+              <div className="w-full min-w-0 space-y-1.5">
                 <Label htmlFor="rv-price">
                   Preço unitário ({rvCurrency === "USD" ? "US$" : "R$"})
                 </Label>
@@ -728,21 +724,21 @@ function AddAssetDialogBody({
                   placeholder="0,00"
                   value={unitPriceRaw}
                   onChange={(e) => setUnitPriceRaw(e.target.value)}
-                  className="h-9 font-numeric"
+                  className="h-9 w-full min-w-0 font-numeric"
                 />
               </div>
             </div>
 
             {/* Total da operação em tempo real */}
-            <div className="flex items-center justify-between rounded-lg border bg-muted/30 px-3 py-2.5 text-xs">
-              <span className="text-muted-foreground">
+            <div className="flex min-w-0 items-center justify-between gap-2 rounded-lg border bg-muted/30 px-3 py-2.5 text-xs">
+              <span className="min-w-0 truncate text-muted-foreground">
                 {rvOperationSummary && rvOperationSummary.fees > 0
                   ? txType === "buy"
-                    ? "Total da operação (com taxas)"
+                    ? "Total (com taxas)"
                     : "Total líquido (após taxas)"
                   : "Total da operação"}
               </span>
-              <span className="text-sm font-semibold text-foreground font-numeric">
+              <span className="shrink-0 text-sm font-semibold text-foreground font-numeric">
                 {rvOperationSummary
                   ? formatMoneyValue(rvOperationSummary.totalWithFees, rvCurrency)
                   : "—"}
@@ -750,33 +746,35 @@ function AddAssetDialogBody({
             </div>
 
             {/* Opções avançadas colapsáveis */}
-            <div className="rounded-lg border">
+            <div className="w-full min-w-0 rounded-lg border">
               <button
                 type="button"
                 onClick={() => setShowRvAdvanced((v) => !v)}
-                className="flex w-full items-center justify-between px-3 py-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+                className="flex w-full min-w-0 items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
               >
-                <span>Opções avançadas (data antiga / taxas)</span>
+                <span className="min-w-0 truncate">
+                  Opções avançadas (data / taxas)
+                </span>
                 <ChevronDown
                   className={cn(
-                    "size-4 transition-transform",
+                    "size-4 shrink-0 transition-transform",
                     showRvAdvanced && "rotate-180",
                   )}
                 />
               </button>
               {showRvAdvanced && (
-                <div className="grid grid-cols-2 gap-3 border-t px-3 py-3">
-                  <div className="space-y-1.5">
+                <div className="grid w-full min-w-0 grid-cols-1 gap-3 border-t px-3 py-3 sm:grid-cols-2">
+                  <div className="w-full min-w-0 space-y-1.5">
                     <Label htmlFor="rv-date">Data da operação</Label>
                     <Input
                       id="rv-date"
                       type="date"
                       value={executedAt}
                       onChange={(e) => setExecutedAt(e.target.value)}
-                      className="h-9 font-numeric"
+                      className="h-9 w-full max-w-full min-w-0 appearance-none font-numeric"
                     />
                   </div>
-                  <div className="space-y-1.5">
+                  <div className="w-full min-w-0 space-y-1.5">
                     <Label htmlFor="rv-fees">
                       Taxas ({rvCurrency === "USD" ? "US$" : "R$"})
                     </Label>
@@ -786,7 +784,7 @@ function AddAssetDialogBody({
                       placeholder="0,00"
                       value={feesRaw}
                       onChange={(e) => setFeesRaw(e.target.value)}
-                      className="h-9 font-numeric"
+                      className="h-9 w-full min-w-0 font-numeric"
                     />
                   </div>
                 </div>
@@ -794,7 +792,7 @@ function AddAssetDialogBody({
             </div>
 
             {rvError && (
-              <p className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+              <p className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs break-words text-destructive">
                 {rvError}
               </p>
             )}
@@ -817,33 +815,36 @@ function AddAssetDialogBody({
         </TabsContent>
 
         {/* -------------------- RENDA FIXA -------------------- */}
-        <TabsContent value="rf" className={cn(!isEditingFixed && !isAssetLocked && "mt-3")}>
-          <form onSubmit={handleSubmitRf} className="space-y-4">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
+        <TabsContent
+          value="rf"
+          className={cn("min-w-0", !isEditingFixed && !isAssetLocked && "mt-3")}
+        >
+          <form onSubmit={handleSubmitRf} className="w-full min-w-0 space-y-3.5">
+            <div className="grid w-full min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="w-full min-w-0 space-y-1.5">
                 <Label htmlFor="rf-name">Nome do título</Label>
                 <Input
                   id="rf-name"
                   value={fiName}
                   onChange={(e) => setFiName(e.target.value)}
                   placeholder="CDB Liquidez Diária"
-                  className="h-9"
+                  className="h-9 w-full min-w-0"
                 />
               </div>
-              <div className="space-y-1.5">
+              <div className="w-full min-w-0 space-y-1.5">
                 <Label htmlFor="rf-issuer">Emissor</Label>
                 <Input
                   id="rf-issuer"
                   value={fiIssuer}
                   onChange={(e) => setFiIssuer(e.target.value)}
                   placeholder="Nubank, Inter, Tesouro Nacional"
-                  className="h-9"
+                  className="h-9 w-full min-w-0"
                 />
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1.5">
+            <div className="grid w-full min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="w-full min-w-0 space-y-1.5">
                 <Label htmlFor="rf-amount">Valor aplicado (R$)</Label>
                 <Input
                   id="rf-amount"
@@ -851,23 +852,23 @@ function AddAssetDialogBody({
                   value={fiInvestedRaw}
                   onChange={(e) => setFiInvestedRaw(e.target.value)}
                   placeholder="5.000,00"
-                  className="h-9 font-numeric"
+                  className="h-9 w-full min-w-0 font-numeric"
                 />
               </div>
-              <div className="space-y-1.5">
+              <div className="w-full min-w-0 space-y-1.5">
                 <Label htmlFor="rf-applied-at">Data da aplicação</Label>
                 <Input
                   id="rf-applied-at"
                   type="date"
                   value={fiAppliedAt}
                   onChange={(e) => setFiAppliedAt(e.target.value)}
-                  className="h-9 font-numeric"
+                  className="h-9 w-full max-w-full min-w-0 appearance-none font-numeric"
                 />
               </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="space-y-1.5">
+            <div className="grid w-full min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="w-full min-w-0 space-y-1.5">
                 <Label htmlFor="rf-indexer">Indexador</Label>
                 <Select
                   value={fiIndexer}
@@ -889,7 +890,7 @@ function AddAssetDialogBody({
                     }
                   }}
                 >
-                  <SelectTrigger id="rf-indexer" className="h-9 w-full">
+                  <SelectTrigger id="rf-indexer" className="h-9 w-full min-w-0">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -902,38 +903,42 @@ function AddAssetDialogBody({
                 </Select>
               </div>
 
-              <div className="space-y-1.5">
-                <Label htmlFor="rf-rate">{indexerMeta.rateLabel}</Label>
+              <div className="w-full min-w-0 space-y-1.5">
+                <Label htmlFor="rf-rate" className="truncate">
+                  {indexerMeta.rateLabel}
+                </Label>
                 <Input
                   id="rf-rate"
                   inputMode="decimal"
                   value={fiRateRaw}
                   onChange={(e) => setFiRateRaw(e.target.value)}
                   placeholder={indexerMeta.ratePlaceholder}
-                  className="h-9 font-numeric"
+                  className="h-9 w-full min-w-0 font-numeric"
                 />
               </div>
             </div>
 
             {/* Opções avançadas RF */}
-            <div className="rounded-lg border">
+            <div className="w-full min-w-0 rounded-lg border">
               <button
                 type="button"
                 onClick={() => setShowRfAdvanced((v) => !v)}
-                className="flex w-full items-center justify-between px-3 py-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+                className="flex w-full min-w-0 items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
               >
-                <span>Opções avançadas (tipo / vencimento / notas)</span>
+                <span className="min-w-0 truncate">
+                  Opções avançadas (tipo / vencimento / notas)
+                </span>
                 <ChevronDown
                   className={cn(
-                    "size-4 transition-transform",
+                    "size-4 shrink-0 transition-transform",
                     showRfAdvanced && "rotate-180",
                   )}
                 />
               </button>
               {showRfAdvanced && (
-                <div className="space-y-3 border-t px-3 py-3">
-                  <div className="grid grid-cols-2 gap-3">
-                    <div className="space-y-1.5">
+                <div className="w-full min-w-0 space-y-3 border-t px-3 py-3">
+                  <div className="grid w-full min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="w-full min-w-0 space-y-1.5">
                       <Label htmlFor="rf-type">Tipo do título</Label>
                       <Select
                         value={fiType}
@@ -941,7 +946,7 @@ function AddAssetDialogBody({
                           setFiType(val as FixedIncomeType | "auto")
                         }
                       >
-                        <SelectTrigger id="rf-type" className="h-9 w-full">
+                        <SelectTrigger id="rf-type" className="h-9 w-full min-w-0">
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
@@ -954,25 +959,25 @@ function AddAssetDialogBody({
                         </SelectContent>
                       </Select>
                     </div>
-                    <div className="space-y-1.5">
+                    <div className="w-full min-w-0 space-y-1.5">
                       <Label htmlFor="rf-maturity">Vencimento</Label>
                       <Input
                         id="rf-maturity"
                         type="date"
                         value={fiMaturityAt}
                         onChange={(e) => setFiMaturityAt(e.target.value)}
-                        className="h-9 font-numeric"
+                        className="h-9 w-full max-w-full min-w-0 appearance-none font-numeric"
                       />
                     </div>
                   </div>
-                  <div className="space-y-1.5">
+                  <div className="w-full min-w-0 space-y-1.5">
                     <Label htmlFor="rf-notes">Observações</Label>
                     <Input
                       id="rf-notes"
                       value={fiNotes}
                       onChange={(e) => setFiNotes(e.target.value)}
                       placeholder="Liquidez diária, isento de IR, etc."
-                      className="h-9"
+                      className="h-9 w-full min-w-0"
                     />
                   </div>
                 </div>
@@ -980,7 +985,7 @@ function AddAssetDialogBody({
             </div>
 
             {rfError && (
-              <p className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+              <p className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs break-words text-destructive">
                 {rfError}
               </p>
             )}

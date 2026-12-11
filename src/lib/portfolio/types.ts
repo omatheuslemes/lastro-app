@@ -126,6 +126,27 @@ export const FIXED_INCOME_TYPE_LABELS: Record<FixedIncomeType, string> = {
   outro: "Outro",
 };
 
+/**
+ * O banco não possui coluna `type` em `fixed_income_assets`: o tipo exibido é
+ * inferido do nome do título (ex.: "CDB Banco X", "Tesouro Selic 2029").
+ */
+export function inferFixedIncomeType(
+  name: string,
+  indexer: FixedIncomeIndexer,
+): FixedIncomeType {
+  const upper = name.toUpperCase();
+  if (upper.includes("TESOURO")) {
+    if (upper.includes("SELIC") || indexer === "selic") return "tesouro_selic";
+    if (upper.includes("IPCA") || indexer === "ipca") return "tesouro_ipca";
+    return "tesouro_prefixado";
+  }
+  if (/\bLCI\b/.test(upper)) return "lci";
+  if (/\bLCA\b/.test(upper)) return "lca";
+  if (upper.includes("DEBÊNTURE") || upper.includes("DEBENTURE")) return "debenture";
+  if (/\bCDB\b/.test(upper)) return "cdb";
+  return indexer === "cdi" ? "cdb" : "outro";
+}
+
 export interface VariableAssetPosition {
   id: string;
   ticker: string;

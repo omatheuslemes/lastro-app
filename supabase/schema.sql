@@ -4,14 +4,55 @@
 -- Execute este script inteiro no SQL Editor do Supabase. Ele é IDEMPOTENTE:
 -- pode ser reexecutado sem erro nem perda de dados.
 --
--- Fidelidade: nomes de tabelas, colunas, nullability e domínios espelham
--- `src/types/database.ts` e o uso nas Server Actions (`portfolio`, `dividends`,
--- `auth`). O banco real não usa tipos ENUM do Postgres (o `Database.Enums` do
--- código é vazio): os domínios são `text` + `CHECK`, o que torna a criação
--- idempotente e evita `ALTER TYPE`.
+-- Fidelidade: nomes de tabelas, colunas, nullability, tipos ENUM, triggers e
+-- privilégios (GRANT + RLS) espelham 100% o schema real do banco e
+-- `src/types/database.ts`.
 -- =============================================================================
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+-- -----------------------------------------------------------------------------
+-- 0. Tipos ENUM de domínio (idempotentes)
+-- -----------------------------------------------------------------------------
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE n.nspname = 'public' AND t.typname = 'theme_preference') THEN
+    CREATE TYPE public.theme_preference AS ENUM ('system', 'light', 'dark');
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE n.nspname = 'public' AND t.typname = 'asset_class') THEN
+    CREATE TYPE public.asset_class AS ENUM ('acao_br', 'fii', 'etf_br', 'bdr', 'stock_us', 'etf_us', 'cripto');
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE n.nspname = 'public' AND t.typname = 'currency_code') THEN
+    CREATE TYPE public.currency_code AS ENUM ('BRL', 'USD');
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE n.nspname = 'public' AND t.typname = 'transaction_type') THEN
+    CREATE TYPE public.transaction_type AS ENUM ('buy', 'sell');
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE n.nspname = 'public' AND t.typname = 'fixed_income_indexer') THEN
+    CREATE TYPE public.fixed_income_indexer AS ENUM ('cdi', 'ipca', 'prefixado', 'selic');
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE n.nspname = 'public' AND t.typname = 'fixed_income_status') THEN
+    CREATE TYPE public.fixed_income_status AS ENUM ('active', 'redeemed');
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE n.nspname = 'public' AND t.typname = 'dividend_type') THEN
+    CREATE TYPE public.dividend_type AS ENUM ('dividendo', 'jcp', 'rendimento_fii', 'bonificacao', 'outro');
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE n.nspname = 'public' AND t.typname = 'dividend_status') THEN
+    CREATE TYPE public.dividend_status AS ENUM ('pending_confirmation', 'confirmed', 'dismissed');
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE n.nspname = 'public' AND t.typname = 'dividend_source') THEN
+    CREATE TYPE public.dividend_source AS ENUM ('auto', 'manual');
+  END IF;
+END
+$$;
 
 -- -----------------------------------------------------------------------------
 -- Função utilitária: updated_at
@@ -33,17 +74,17 @@ $$;
 CREATE TABLE IF NOT EXISTS public.quotes_cache (
   symbol          text PRIMARY KEY,
   provider        text NOT NULL,
-  currency        text NOT NULL CHECK (currency IN ('BRL', 'USD')),
+  currency        public.currency_code NOT NULL DEFAULT 'BRL',
   price           numeric NOT NULL,
   previous_close  numeric,
-  change_amount   numeric,
-  change_percent  numeric,
+  change_amount   numeric DEFAULT 0,
+  change_percent  numeric DEFAULT 0,
   market_state    text,
   updated_at      timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE TABLE IF NOT EXISTS public.macro_rates_cache (
-  series_code  smallint NOT NULL,
+  series_code  integer NOT NULL,
   ref_date     date NOT NULL,
   rate_value   numeric NOT NULL,
   updated_at   timestamptz NOT NULL DEFAULT now(),
@@ -55,7 +96,7 @@ CREATE TABLE IF NOT EXISTS public.macro_rates_cache (
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS public.user_settings (
   user_id           uuid PRIMARY KEY REFERENCES auth.users (id) ON DELETE CASCADE,
-  theme             text NOT NULL DEFAULT 'system' CHECK (theme IN ('system', 'light', 'dark')),
+  theme             public.theme_preference NOT NULL DEFAULT 'system',
   hide_balances     boolean NOT NULL DEFAULT false,
   last_manual_sync  timestamptz,
   created_at        timestamptz NOT NULL DEFAULT now(),
@@ -66,20 +107,18 @@ CREATE TABLE IF NOT EXISTS public.user_settings (
 -- 3. Renda variável
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS public.variable_assets (
-  id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  user_id        uuid NOT NULL REFERENCES auth.users (id) ON DELETE CASCADE,
-  ticker         text NOT NULL,
-  quote_symbol   text NOT NULL,
-  name           text,
-  asset_class    text NOT NULL CHECK (asset_class IN
-                   ('acao_br', 'fii', 'etf_br', 'bdr', 'stock_us', 'etf_us', 'cripto')),
-  currency       text NOT NULL DEFAULT 'BRL' CHECK (currency IN ('BRL', 'USD')),
-  quantity       numeric NOT NULL DEFAULT 0 CHECK (quantity >= 0),
-  average_price  numeric NOT NULL DEFAULT 0 CHECK (average_price >= 0),
-  notes          text,
-  created_at     timestamptz NOT NULL DEFAULT now(),
-  updated_at     timestamptz NOT NULL DEFAULT now(),
-  -- Um ticker por usuário (a action rejeita o mesmo ticker em outra classe; erro 23505).
+  id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id         uuid NOT NULL REFERENCES auth.users (id) ON DELETE CASCADE,
+  ticker          text NOT NULL,
+  quote_symbol    text NOT NULL,
+  name            text,
+  asset_class     public.asset_class NOT NULL,
+  currency        public.currency_code NOT NULL DEFAULT 'BRL',
+  quantity        numeric NOT NULL DEFAULT 0 CHECK (quantity >= 0),
+  average_price   numeric NOT NULL DEFAULT 0 CHECK (average_price >= 0),
+  total_invested  numeric NOT NULL DEFAULT 0 CHECK (total_invested >= 0),
+  created_at      timestamptz NOT NULL DEFAULT now(),
+  updated_at      timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT variable_assets_user_ticker_key UNIQUE (user_id, ticker)
 );
 
@@ -87,21 +126,21 @@ CREATE INDEX IF NOT EXISTS variable_assets_user_id_idx ON public.variable_assets
 CREATE INDEX IF NOT EXISTS variable_assets_quote_symbol_idx ON public.variable_assets (quote_symbol);
 
 CREATE TABLE IF NOT EXISTS public.transactions (
-  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  user_id     uuid NOT NULL REFERENCES auth.users (id) ON DELETE CASCADE,
-  asset_id    uuid NOT NULL REFERENCES public.variable_assets (id) ON DELETE CASCADE,
-  type        text NOT NULL CHECK (type IN ('buy', 'sell')),
-  quantity    numeric NOT NULL CHECK (quantity > 0),
-  price       numeric NOT NULL CHECK (price > 0),
-  fees        numeric NOT NULL DEFAULT 0 CHECK (fees >= 0),
-  traded_at   timestamptz NOT NULL,
-  notes       text,
-  created_at  timestamptz NOT NULL DEFAULT now()
+  id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id      uuid NOT NULL REFERENCES auth.users (id) ON DELETE CASCADE,
+  asset_id     uuid NOT NULL REFERENCES public.variable_assets (id) ON DELETE CASCADE,
+  type         public.transaction_type NOT NULL,
+  quantity     numeric NOT NULL CHECK (quantity > 0),
+  unit_price   numeric NOT NULL CHECK (unit_price > 0),
+  fees         numeric NOT NULL DEFAULT 0 CHECK (fees >= 0),
+  executed_at  timestamptz NOT NULL DEFAULT now(),
+  notes        text,
+  created_at   timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE INDEX IF NOT EXISTS transactions_user_id_idx ON public.transactions (user_id);
-CREATE INDEX IF NOT EXISTS transactions_asset_traded_idx
-  ON public.transactions (asset_id, traded_at, created_at);
+CREATE INDEX IF NOT EXISTS transactions_asset_executed_idx
+  ON public.transactions (asset_id, executed_at, created_at);
 
 -- -----------------------------------------------------------------------------
 -- 4. Renda fixa
@@ -110,18 +149,15 @@ CREATE TABLE IF NOT EXISTS public.fixed_income_assets (
   id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id          uuid NOT NULL REFERENCES auth.users (id) ON DELETE CASCADE,
   name             text NOT NULL,
-  issuer           text,
-  type             text NOT NULL CHECK (type IN
-                     ('cdb', 'lci', 'lca', 'tesouro_selic', 'tesouro_ipca',
-                      'tesouro_prefixado', 'debenture', 'outro')),
-  indexer          text NOT NULL CHECK (indexer IN ('prefixado', 'cdi', 'ipca', 'selic')),
+  issuer           text NOT NULL DEFAULT '',
+  indexer          public.fixed_income_indexer NOT NULL,
   rate             numeric NOT NULL CHECK (rate >= 0),
   invested_amount  numeric NOT NULL CHECK (invested_amount > 0),
   applied_at       date NOT NULL,
-  maturity_date    date,
-  status           text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'redeemed')),
-  redeemed_at      date,
+  maturity_at      date,
+  status           public.fixed_income_status NOT NULL DEFAULT 'active',
   redeemed_amount  numeric CHECK (redeemed_amount IS NULL OR redeemed_amount >= 0),
+  redeemed_at      date,
   notes            text,
   created_at       timestamptz NOT NULL DEFAULT now(),
   updated_at       timestamptz NOT NULL DEFAULT now()
@@ -135,30 +171,31 @@ CREATE INDEX IF NOT EXISTS fixed_income_assets_user_status_idx
 -- 5. Proventos
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS public.dividends (
-  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  user_id     uuid NOT NULL REFERENCES auth.users (id) ON DELETE CASCADE,
-  asset_id    uuid NOT NULL REFERENCES public.variable_assets (id) ON DELETE CASCADE,
-  type        text NOT NULL CHECK (type IN ('dividendo', 'jcp', 'rendimento')),
-  amount      numeric NOT NULL CHECK (amount >= 0),
-  quantity    numeric CHECK (quantity IS NULL OR quantity >= 0),
-  ex_date     date,
-  paid_at     date NOT NULL,
-  notes       text,
-  created_at  timestamptz NOT NULL DEFAULT now()
+  id                uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id           uuid NOT NULL REFERENCES auth.users (id) ON DELETE CASCADE,
+  asset_id          uuid REFERENCES public.variable_assets (id) ON DELETE SET NULL,
+  ticker            text NOT NULL,
+  dividend_type     public.dividend_type NOT NULL DEFAULT 'dividendo',
+  status            public.dividend_status NOT NULL DEFAULT 'confirmed',
+  ex_date           date,
+  payment_date      date NOT NULL,
+  quantity_at_ex    numeric CHECK (quantity_at_ex IS NULL OR quantity_at_ex >= 0),
+  amount_per_unit   numeric CHECK (amount_per_unit IS NULL OR amount_per_unit >= 0),
+  total_net_amount  numeric NOT NULL CHECK (total_net_amount >= 0),
+  currency          public.currency_code NOT NULL DEFAULT 'BRL',
+  source            public.dividend_source NOT NULL DEFAULT 'manual',
+  external_key      text,
+  notes             text,
+  created_at        timestamptz NOT NULL DEFAULT now(),
+  updated_at        timestamptz NOT NULL DEFAULT now()
 );
 
 CREATE INDEX IF NOT EXISTS dividends_user_id_idx ON public.dividends (user_id);
-CREATE INDEX IF NOT EXISTS dividends_asset_paid_idx ON public.dividends (asset_id, paid_at);
+CREATE INDEX IF NOT EXISTS dividends_user_payment_idx ON public.dividends (user_id, payment_date DESC);
 
 -- -----------------------------------------------------------------------------
--- 6. Recálculo cronológico de quantity / average_price
+-- 6. Recálculo cronológico de quantity / average_price / total_invested
 -- -----------------------------------------------------------------------------
--- Regras:
---   * Compra: novo PM = (qtd * PM + compra.qtd * price + fees) / (qtd + compra.qtd).
---   * Venda parcial: reduz a quantidade e MANTÉM o preço médio.
---   * Venda total (saldo zerado): quantity = 0 e average_price = 0.
---   * Saldo negativo em qualquer ponto da linha do tempo => erro ("insuficiente").
--- A ordem é traded_at, created_at, id. O recálculo é total (idempotente).
 CREATE OR REPLACE FUNCTION public.recalculate_variable_asset(p_asset_id uuid)
 RETURNS void
 LANGUAGE plpgsql
@@ -172,13 +209,13 @@ DECLARE
   v_epsilon  constant numeric := 0.00000001;
 BEGIN
   FOR tx IN
-    SELECT type, quantity, price, fees
+    SELECT type, quantity, unit_price, fees
       FROM public.transactions
      WHERE asset_id = p_asset_id
-     ORDER BY traded_at, created_at, id
+     ORDER BY executed_at, created_at, id
   LOOP
     IF tx.type = 'buy' THEN
-      v_avg := (v_qty * v_avg + tx.quantity * tx.price + tx.fees) / (v_qty + tx.quantity);
+      v_avg := (v_qty * v_avg + tx.quantity * tx.unit_price + tx.fees) / (v_qty + tx.quantity);
       v_qty := v_qty + tx.quantity;
     ELSE
       IF tx.quantity > v_qty + v_epsilon THEN
@@ -196,12 +233,11 @@ BEGIN
 
   UPDATE public.variable_assets
      SET quantity = v_qty,
-         average_price = v_avg
+         average_price = v_avg,
+         total_invested = v_qty * v_avg
    WHERE id = p_asset_id;
 END;
 $$;
-
-REVOKE ALL ON FUNCTION public.recalculate_variable_asset(uuid) FROM PUBLIC;
 
 CREATE OR REPLACE FUNCTION public.transactions_recalculate_trigger()
 RETURNS trigger
@@ -215,7 +251,6 @@ BEGIN
   END IF;
   IF TG_OP = 'DELETE'
      OR (TG_OP = 'UPDATE' AND OLD.asset_id IS DISTINCT FROM NEW.asset_id) THEN
-    -- Se o ativo foi removido em cascata, não há o que recalcular.
     IF EXISTS (SELECT 1 FROM public.variable_assets WHERE id = OLD.asset_id) THEN
       PERFORM public.recalculate_variable_asset(OLD.asset_id);
     END IF;
@@ -223,8 +258,6 @@ BEGIN
   RETURN NULL;
 END;
 $$;
-
-REVOKE ALL ON FUNCTION public.transactions_recalculate_trigger() FROM PUBLIC;
 
 DROP TRIGGER IF EXISTS transactions_recalculate ON public.transactions;
 CREATE TRIGGER transactions_recalculate
@@ -247,6 +280,11 @@ CREATE TRIGGER variable_assets_set_updated_at
 DROP TRIGGER IF EXISTS fixed_income_assets_set_updated_at ON public.fixed_income_assets;
 CREATE TRIGGER fixed_income_assets_set_updated_at
   BEFORE UPDATE ON public.fixed_income_assets
+  FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
+
+DROP TRIGGER IF EXISTS dividends_set_updated_at ON public.dividends;
+CREATE TRIGGER dividends_set_updated_at
+  BEFORE UPDATE ON public.dividends
   FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
 
 DROP TRIGGER IF EXISTS quotes_cache_set_updated_at ON public.quotes_cache;
@@ -281,7 +319,6 @@ CREATE TRIGGER on_auth_user_created
   AFTER INSERT ON auth.users
   FOR EACH ROW EXECUTE FUNCTION public.handle_new_user();
 
--- Backfill: usuários já existentes sem configurações.
 INSERT INTO public.user_settings (user_id)
 SELECT u.id FROM auth.users u
 ON CONFLICT (user_id) DO NOTHING;
@@ -297,7 +334,6 @@ ALTER TABLE public.transactions        ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.fixed_income_assets ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.dividends           ENABLE ROW LEVEL SECURITY;
 
--- Caches globais: apenas SELECT para authenticated (escrita via service_role, que ignora RLS).
 DROP POLICY IF EXISTS quotes_cache_select_authenticated ON public.quotes_cache;
 CREATE POLICY quotes_cache_select_authenticated ON public.quotes_cache
   FOR SELECT TO authenticated USING (true);
@@ -306,7 +342,6 @@ DROP POLICY IF EXISTS macro_rates_cache_select_authenticated ON public.macro_rat
 CREATE POLICY macro_rates_cache_select_authenticated ON public.macro_rates_cache
   FOR SELECT TO authenticated USING (true);
 
--- Tabelas por usuário: isolamento por auth.uid() = user_id.
 DROP POLICY IF EXISTS user_settings_owner ON public.user_settings;
 CREATE POLICY user_settings_owner ON public.user_settings
   FOR ALL TO authenticated
@@ -333,17 +368,33 @@ CREATE POLICY dividends_owner ON public.dividends
   USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
 
 -- -----------------------------------------------------------------------------
--- 10. Privilégios
+-- 10. Privilégios (GRANTs para PostgREST: authenticated + service_role)
 -- -----------------------------------------------------------------------------
+GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
+
 REVOKE ALL ON public.quotes_cache, public.macro_rates_cache FROM anon, authenticated;
 GRANT SELECT ON public.quotes_cache, public.macro_rates_cache TO authenticated;
 GRANT ALL ON public.quotes_cache, public.macro_rates_cache TO service_role;
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON
-  public.user_settings, public.variable_assets, public.transactions,
-  public.fixed_income_assets, public.dividends
+  public.user_settings,
+  public.variable_assets,
+  public.transactions,
+  public.fixed_income_assets,
+  public.dividends
   TO authenticated;
+
 GRANT ALL ON
-  public.user_settings, public.variable_assets, public.transactions,
-  public.fixed_income_assets, public.dividends
+  public.user_settings,
+  public.variable_assets,
+  public.transactions,
+  public.fixed_income_assets,
+  public.dividends
   TO service_role;
+
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO authenticated;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  GRANT ALL ON TABLES TO service_role;
+
+NOTIFY pgrst, 'reload schema';

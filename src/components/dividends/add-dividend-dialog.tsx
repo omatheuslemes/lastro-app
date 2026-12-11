@@ -46,7 +46,7 @@ export function AddDividendDialog({
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[85dvh] overflow-y-auto sm:max-w-md">
+      <DialogContent className="sm:max-w-md">
         {open && (
           <AddDividendDialogBody
             key={assetOptions[0]?.id ?? "custom"}
@@ -166,12 +166,12 @@ function AddDividendDialogBody({
         </DialogDescription>
       </DialogHeader>
 
-      <form onSubmit={handleSubmit} className="space-y-4">
-        <div className="space-y-1.5">
+      <form onSubmit={handleSubmit} className="w-full min-w-0 space-y-3.5">
+        <div className="w-full min-w-0 space-y-1.5">
           <Label htmlFor="div-asset">Ativo / Ticker</Label>
           {assetOptions.length > 0 ? (
             <Select value={selectedAssetId} onValueChange={handleSelectAsset}>
-              <SelectTrigger id="div-asset" className="h-9 w-full">
+              <SelectTrigger id="div-asset" className="h-9 w-full min-w-0 truncate">
                 <SelectValue placeholder="Selecione um ativo" />
               </SelectTrigger>
               <SelectContent>
@@ -195,13 +195,13 @@ function AddDividendDialogBody({
               autoCapitalize="characters"
               autoCorrect="off"
               spellCheck={false}
-              className="mt-2 h-9 font-mono uppercase"
+              className="mt-2 h-9 w-full min-w-0 font-mono uppercase"
             />
           )}
         </div>
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div className="space-y-1.5">
+        <div className="grid w-full min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="w-full min-w-0 space-y-1.5">
             <Label htmlFor="div-type">Tipo</Label>
             <Select
               value={dividendType}
@@ -209,7 +209,7 @@ function AddDividendDialogBody({
                 setDividendType(val as DividendDisplayType)
               }
             >
-              <SelectTrigger id="div-type" className="h-9 w-full">
+              <SelectTrigger id="div-type" className="h-9 w-full min-w-0 truncate">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -222,20 +222,20 @@ function AddDividendDialogBody({
             </Select>
           </div>
 
-          <div className="space-y-1.5">
+          <div className="w-full min-w-0 space-y-1.5">
             <Label htmlFor="div-date">Data de pagamento</Label>
             <Input
               id="div-date"
               type="date"
               value={paymentDate}
               onChange={(e) => setPaymentDate(e.target.value)}
-              className="h-9 font-numeric"
+              className="h-9 w-full max-w-full min-w-0 appearance-none font-numeric"
             />
           </div>
         </div>
 
-        <div className="grid grid-cols-3 gap-3">
-          <div className="col-span-2 space-y-1.5">
+        <div className="grid w-full min-w-0 grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="w-full min-w-0 space-y-1.5 sm:col-span-2">
             <Label htmlFor="div-amount">
               Valor líquido ({currency === "USD" ? "US$" : "R$"})
             </Label>
@@ -245,17 +245,17 @@ function AddDividendDialogBody({
               placeholder="0,00"
               value={amountRaw}
               onChange={(e) => setAmountRaw(e.target.value)}
-              className="h-9 font-numeric"
+              className="h-9 w-full min-w-0 font-numeric"
             />
           </div>
 
-          <div className="space-y-1.5">
+          <div className="w-full min-w-0 space-y-1.5">
             <Label htmlFor="div-currency">Moeda</Label>
             <Select
               value={currency}
               onValueChange={(val) => setCurrency(val as Currency)}
             >
-              <SelectTrigger id="div-currency" className="h-9 w-full">
+              <SelectTrigger id="div-currency" className="h-9 w-full min-w-0">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -266,7 +266,7 @@ function AddDividendDialogBody({
           </div>
         </div>
 
-        <div className="space-y-1.5">
+        <div className="w-full min-w-0 space-y-1.5">
           <Label htmlFor="div-notes">Observação (opcional)</Label>
           <Input
             id="div-notes"
@@ -274,12 +274,12 @@ function AddDividendDialogBody({
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
             maxLength={180}
-            className="h-9"
+            className="h-9 w-full min-w-0"
           />
         </div>
 
         {error && (
-          <p className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+          <p className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs break-words text-destructive">
             {error}
           </p>
         )}

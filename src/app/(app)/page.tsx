@@ -4,14 +4,10 @@ import { OverviewView } from "@/components/overview/overview-view";
 import { PortfolioAutoRefresh } from "@/components/portfolio/portfolio-auto-refresh";
 import { getDividendsOverview } from "@/lib/dividends/dividend-service";
 import { getPortfolioSnapshot } from "@/lib/portfolio/portfolio-service";
-import { createClient } from "@/lib/supabase/server";
+import { getAuthenticatedUser } from "@/lib/supabase/server";
 
 export default async function VisaoGeralPage() {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
+  const user = await getAuthenticatedUser();
   if (!user) redirect("/login");
 
   const [snapshot, dividendsOverview] = await Promise.all([
@@ -21,7 +17,9 @@ export default async function VisaoGeralPage() {
 
   return (
     <>
-      <PortfolioAutoRefresh enabled={snapshot.hasVariableAssets} />
+      <PortfolioAutoRefresh
+        enabled={snapshot.hasVariableAssets || dividendsOverview.missingFxRate}
+      />
       <OverviewView
         snapshot={snapshot}
         monthDividendsBrl={dividendsOverview.monthTotalBrl}

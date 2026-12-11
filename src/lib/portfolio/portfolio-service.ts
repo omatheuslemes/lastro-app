@@ -2,10 +2,10 @@ import "server-only";
 
 import { calculateFixedIncomePosition } from "@/lib/market/fixed-income-calc";
 import { isMarketOpen, shouldRefreshQuote } from "@/lib/market/market-hours";
-import { refreshQuotes } from "@/lib/market/quote-service";
 import { classifyQuoteSymbol, FX_USDBRL_SYMBOL } from "@/lib/market/symbols";
 import {
   ASSET_CLASS_META,
+  inferFixedIncomeType,
   PORTFOLIO_CLASS_ORDER,
   type FixedIncomePosition,
   type PortfolioGroup,
@@ -15,6 +15,7 @@ import {
 import { createClient } from "@/lib/supabase/server";
 import type {
   AssetClass,
+  BcbSeriesCode,
   FixedIncomeAsset,
   MacroRatesCache,
   QuoteCacheRow,
@@ -24,6 +25,34 @@ import type {
 const MACRO_PAGE_SIZE = 1_000;
 const MACRO_MAX_PAGES = 15;
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+type VariableAssetSnapshotRow = Pick<
+  VariableAsset,
+  | "id"
+  | "ticker"
+  | "quote_symbol"
+  | "name"
+  | "asset_class"
+  | "currency"
+  | "quantity"
+  | "average_price"
+>;
+
+type FixedIncomeSnapshotRow = Pick<
+  FixedIncomeAsset,
+  | "id"
+  | "name"
+  | "issuer"
+  | "indexer"
+  | "rate"
+  | "invested_amount"
+  | "applied_at"
+  | "maturity_at"
+  | "status"
+  | "redeemed_amount"
+  | "redeemed_at"
+  | "notes"
+>;
 
 function safeFinite(value: unknown, fallback = 0): number {
   const num = typeof value === "number" ? value : Number(value);
@@ -38,7 +67,7 @@ function getDefaultMacroStartDate(now: Date = new Date()): string {
   return `${yyyy}-${mm}-${dd}`;
 }
 
-function resolveMacroStartDate(fixedAssets: readonly FixedIncomeAsset[]): string {
+function resolveMacroStartDate(fixedAssets: readonly Pick<FixedIncomeAsset, "applied_at">[]): string {
   if (fixedAssets.length === 0) {
     return getDefaultMacroStartDate();
   }
@@ -60,10 +89,45 @@ function resolveMacroStartDate(fixedAssets: readonly FixedIncomeAsset[]): string
   return `${earliest.slice(0, 7)}-01`;
 }
 
+/**
+ * Determina apenas as séries SGS efetivamente necessárias para os indexadores
+ * ativos na carteira do usuário.
+ */
+function resolveRequiredMacroSeries(
+  fixedAssets: readonly Pick<FixedIncomeAsset, "indexer">[],
+): BcbSeriesCode[] {
+  const codes = new Set<BcbSeriesCode>();
+
+  for (const asset of fixedAssets) {
+    switch (asset.indexer) {
+      case "cdi":
+      case "prefixado":
+        codes.add(12);
+        break;
+      case "selic":
+        codes.add(11);
+        codes.add(12);
+        codes.add(432);
+        break;
+      case "ipca":
+        codes.add(12);
+        codes.add(433);
+        break;
+    }
+  }
+
+  return Array.from(codes);
+}
+
 async function fetchMacroRatesSince(
   supabase: Awaited<ReturnType<typeof createClient>>,
   minDate: string,
+  seriesCodes: readonly BcbSeriesCode[],
 ): Promise<MacroRatesCache[]> {
+  if (seriesCodes.length === 0) {
+    return [];
+  }
+
   const rows: MacroRatesCache[] = [];
 
   for (let page = 0; page < MACRO_MAX_PAGES; page++) {
@@ -73,6 +137,7 @@ async function fetchMacroRatesSince(
     const { data, error } = await supabase
       .from("macro_rates_cache")
       .select("series_code, ref_date, rate_value, updated_at")
+      .in("series_code", [...seriesCodes])
       .gte("ref_date", minDate)
       .order("ref_date", { ascending: true })
       .order("series_code", { ascending: true })
@@ -88,18 +153,20 @@ async function fetchMacroRatesSince(
     }
   }
 
-  // Garante a meta Selic vigente antes de `minDate` caso não tenha mudado no intervalo.
-  const { data: priorTarget } = await supabase
-    .from("macro_rates_cache")
-    .select("series_code, ref_date, rate_value, updated_at")
-    .eq("series_code", 432)
-    .lte("ref_date", minDate)
-    .order("ref_date", { ascending: false })
-    .limit(1)
-    .maybeSingle();
+  // Garante a meta Selic vigente antes de `minDate` apenas quando a série 432 é usada.
+  if (seriesCodes.includes(432)) {
+    const { data: priorTarget } = await supabase
+      .from("macro_rates_cache")
+      .select("series_code, ref_date, rate_value, updated_at")
+      .eq("series_code", 432)
+      .lte("ref_date", minDate)
+      .order("ref_date", { ascending: false })
+      .limit(1)
+      .maybeSingle();
 
-  if (priorTarget) {
-    rows.unshift(priorTarget as MacroRatesCache);
+    if (priorTarget) {
+      rows.unshift(priorTarget as MacroRatesCache);
+    }
   }
 
   return rows;
@@ -111,22 +178,26 @@ export async function getPortfolioSnapshot(userId: string): Promise<PortfolioSna
   const [variableRes, fixedRes] = await Promise.all([
     supabase
       .from("variable_assets")
-      .select("*")
+      .select(
+        "id, ticker, quote_symbol, name, asset_class, currency, quantity, average_price",
+      )
       .eq("user_id", userId)
       .gt("quantity", 0)
       .order("ticker", { ascending: true }),
     supabase
       .from("fixed_income_assets")
-      .select("*")
+      .select(
+        "id, name, issuer, indexer, rate, invested_amount, applied_at, maturity_at, status, redeemed_amount, redeemed_at, notes",
+      )
       .eq("user_id", userId)
       .eq("status", "active")
       .order("applied_at", { ascending: false }),
   ]);
 
-  const variableAssets = (variableRes.data ?? []) as VariableAsset[];
-  const fixedAssets = (fixedRes.data ?? []) as FixedIncomeAsset[];
+  const variableAssets = (variableRes.data ?? []) as VariableAssetSnapshotRow[];
+  const fixedAssets = (fixedRes.data ?? []) as FixedIncomeSnapshotRow[];
 
-  const quoteSymbolsSet = new Set<string>([FX_USDBRL_SYMBOL]);
+  const quoteSymbolsSet = new Set<string>();
   let hasUsdAsset = false;
 
   for (const asset of variableAssets) {
@@ -138,14 +209,30 @@ export async function getPortfolioSnapshot(userId: string): Promise<PortfolioSna
     }
   }
 
+  if (hasUsdAsset) {
+    quoteSymbolsSet.add(FX_USDBRL_SYMBOL);
+  }
+
   const quoteSymbols = Array.from(quoteSymbolsSet);
-  const minMacroDate = resolveMacroStartDate(fixedAssets);
+  const requiredMacroSeries =
+    fixedAssets.length > 0 ? resolveRequiredMacroSeries(fixedAssets) : [];
 
   const [quotesRes, macroRates] = await Promise.all([
     quoteSymbols.length > 0
-      ? supabase.from("quotes_cache").select("*").in("symbol", quoteSymbols)
+      ? supabase
+          .from("quotes_cache")
+          .select(
+            "symbol, provider, currency, price, previous_close, change_amount, change_percent, market_state, updated_at",
+          )
+          .in("symbol", quoteSymbols)
       : Promise.resolve({ data: [] as QuoteCacheRow[] }),
-    fetchMacroRatesSince(supabase, minMacroDate),
+    fixedAssets.length > 0 && requiredMacroSeries.length > 0
+      ? fetchMacroRatesSince(
+          supabase,
+          resolveMacroStartDate(fixedAssets),
+          requiredMacroSeries,
+        )
+      : Promise.resolve([] as MacroRatesCache[]),
   ]);
 
   const quotesBySymbol = new Map<string, QuoteCacheRow>();
@@ -153,21 +240,10 @@ export async function getPortfolioSnapshot(userId: string): Promise<PortfolioSna
     quotesBySymbol.set(row.symbol.trim().toUpperCase(), row);
   }
 
-  // Resolve taxa de câmbio USD/BRL; busca automaticamente se houver ativo USD sem cache.
-  let fxQuote = quotesBySymbol.get(FX_USDBRL_SYMBOL) ?? null;
-  if (hasUsdAsset && (!fxQuote || !Number.isFinite(Number(fxQuote.price)) || Number(fxQuote.price) <= 0)) {
-    try {
-      const fxRefresh = await refreshQuotes({ symbols: [FX_USDBRL_SYMBOL], force: false });
-      const refreshedFx = fxRefresh.quotes[FX_USDBRL_SYMBOL];
-      if (refreshedFx && Number.isFinite(Number(refreshedFx.price)) && Number(refreshedFx.price) > 0) {
-        fxQuote = refreshedFx;
-        quotesBySymbol.set(FX_USDBRL_SYMBOL, refreshedFx);
-      }
-    } catch {
-      // Fallback seguro: marca missingFxRate sem quebrar a renderização.
-    }
-  }
-
+  // NUNCA fazemos fetch externo bloqueante (Yahoo/AwesomeAPI/BCB) no SSR:
+  // renderizamos imediatamente com o cache disponível e deixamos o
+  // <PortfolioAutoRefresh /> atualizar em background no cliente.
+  const fxQuote = hasUsdAsset ? (quotesBySymbol.get(FX_USDBRL_SYMBOL) ?? null) : null;
   const rawFxPrice = fxQuote ? safeFinite(fxQuote.price, 0) : 0;
   const usdBrlRate = rawFxPrice > 0 ? rawFxPrice : null;
   const usdBrlUpdatedAt = fxQuote?.updated_at ?? null;
@@ -260,7 +336,7 @@ export async function getPortfolioSnapshot(userId: string): Promise<PortfolioSna
       currency: asset.currency,
       quantity,
       averagePrice,
-      notes: asset.notes,
+      notes: null,
       currentPrice,
       previousClose,
       changePercent,
@@ -294,7 +370,7 @@ export async function getPortfolioSnapshot(userId: string): Promise<PortfolioSna
         rate,
         invested_amount: investedAmount,
         applied_at: asset.applied_at,
-        maturity_date: asset.maturity_date,
+        maturity_at: asset.maturity_at,
         status: asset.status,
         redeemed_amount: asset.redeemed_amount,
         redeemed_at: asset.redeemed_at,
@@ -302,16 +378,18 @@ export async function getPortfolioSnapshot(userId: string): Promise<PortfolioSna
       macroRates,
     );
 
+    const trimmedIssuer = asset.issuer?.trim() ? asset.issuer.trim() : null;
+
     return {
       id: asset.id,
       name: asset.name,
-      issuer: asset.issuer,
-      type: asset.type,
+      issuer: trimmedIssuer,
+      type: inferFixedIncomeType(asset.name, asset.indexer),
       indexer: asset.indexer,
       rate,
       investedAmount,
       appliedAt: asset.applied_at,
-      maturityDate: asset.maturity_date,
+      maturityDate: asset.maturity_at,
       status: asset.status,
       notes: asset.notes,
       grossBalance: calc.grossBalance,

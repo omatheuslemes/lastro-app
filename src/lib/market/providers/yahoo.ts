@@ -2,7 +2,7 @@ import "server-only";
 
 import YahooFinance from "yahoo-finance2";
 
-import type { Currency, QuoteProvider } from "@/types/database";
+import type { AssetClass, Currency, QuoteProvider } from "@/types/database";
 
 import { FX_USDBRL_SYMBOL } from "../symbols";
 
@@ -277,5 +277,164 @@ export async function fetchYahooDividendEvents(
     return { ok: true, events };
   } catch {
     return { ok: false, events: [] };
+  }
+}
+
+export interface YahooSearchTickerItem {
+  ticker: string;
+  name: string;
+  assetClass: AssetClass;
+}
+
+const SEARCH_TIMEOUT_MS = 4_000;
+const BDR_TICKER_RE = /^[A-Z0-9]{4}(31|32|33|34|35|39)$/;
+const FII_TICKER_RE = /^[A-Z0-9]{4}11B?$/;
+const B3_STOCK_RE = /^[A-Z0-9]{4}(3|4|5|6|11)$/;
+const B3_ETF_HINT_RE = /\b(etf|indice|índice|ishares|trend|it now|hashdex|investo)\b/i;
+const US_TICKER_RE = /^[A-Z]{1,6}(-[A-Z])?$/;
+
+/**
+ * Busca ativos por nome ou código no Yahoo Finance (`search`) com timeout curto (4s),
+ * normalizando e filtrando apenas resultados coerentes com `assetClass`.
+ * Em caso de lentidão ou erro externo, retorna lista vazia silenciosamente.
+ */
+export async function searchYahooTickers(
+  query: string,
+  assetClass: Exclude<AssetClass, "cripto">,
+  timeoutMs = SEARCH_TIMEOUT_MS,
+): Promise<YahooSearchTickerItem[]> {
+  const trimmed = query.trim();
+  if (!trimmed) {
+    return [];
+  }
+
+  try {
+    const rawResult: unknown = await yahooFinance.search(
+      trimmed,
+      { quotesCount: 12, newsCount: 0 },
+      {
+        validateResult: false,
+        fetchOptions: { signal: AbortSignal.timeout(timeoutMs) },
+      },
+    );
+
+    if (!rawResult || typeof rawResult !== "object") {
+      return [];
+    }
+
+    const rawQuotes = (rawResult as { quotes?: unknown }).quotes;
+    if (!Array.isArray(rawQuotes)) {
+      return [];
+    }
+
+    const isBrClass =
+      assetClass === "acao_br" ||
+      assetClass === "fii" ||
+      assetClass === "etf_br" ||
+      assetClass === "bdr";
+
+    const items: YahooSearchTickerItem[] = [];
+    const seen = new Set<string>();
+
+    for (const entry of rawQuotes) {
+      if (!entry || typeof entry !== "object") continue;
+      const rec = entry as Record<string, unknown>;
+      const rawSymbol =
+        typeof rec.symbol === "string" ? rec.symbol.trim().toUpperCase() : "";
+      if (!rawSymbol) continue;
+
+      const quoteType =
+        typeof rec.quoteType === "string" ? rec.quoteType.trim().toUpperCase() : "";
+      const shortName =
+        typeof rec.shortname === "string"
+          ? rec.shortname.trim()
+          : typeof rec.shortName === "string"
+            ? rec.shortName.trim()
+            : "";
+      const longName =
+        typeof rec.longname === "string"
+          ? rec.longname.trim()
+          : typeof rec.longName === "string"
+            ? rec.longName.trim()
+            : "";
+      const displayName = shortName || longName;
+
+      if (isBrClass) {
+        if (!rawSymbol.endsWith(".SA")) continue;
+        const baseTicker = rawSymbol.slice(0, -3);
+        if (!/^[A-Z0-9]{4,7}$/.test(baseTicker)) continue;
+
+        if (assetClass === "bdr" && !BDR_TICKER_RE.test(baseTicker)) continue;
+        if (assetClass === "fii") {
+          if (!FII_TICKER_RE.test(baseTicker) || quoteType === "ETF") continue;
+        }
+        if (assetClass === "etf_br") {
+          const looksLikeEtf =
+            quoteType === "ETF" ||
+            (/^[A-Z0-9]{4,5}11$/.test(baseTicker) && B3_ETF_HINT_RE.test(displayName));
+          if (!looksLikeEtf) continue;
+        }
+        if (assetClass === "acao_br") {
+          if (
+            BDR_TICKER_RE.test(baseTicker) ||
+            quoteType === "ETF" ||
+            !B3_STOCK_RE.test(baseTicker)
+          ) {
+            continue;
+          }
+        }
+
+        if (seen.has(baseTicker)) continue;
+        seen.add(baseTicker);
+        items.push({
+          ticker: baseTicker,
+          name: displayName || baseTicker,
+          assetClass,
+        });
+      } else {
+        if (
+          rawSymbol.includes(".") ||
+          rawSymbol.includes("=") ||
+          rawSymbol.includes("^") ||
+          !US_TICKER_RE.test(rawSymbol)
+        ) {
+          continue;
+        }
+
+        if (
+          quoteType === "CRYPTOCURRENCY" ||
+          quoteType === "CURRENCY" ||
+          quoteType === "INDEX" ||
+          quoteType === "FUTURE" ||
+          quoteType === "OPTION"
+        ) {
+          continue;
+        }
+
+        if (
+          assetClass === "etf_us" &&
+          quoteType !== "ETF" &&
+          quoteType !== "MUTUALFUND"
+        ) {
+          continue;
+        }
+
+        if (assetClass === "stock_us" && quoteType && quoteType !== "EQUITY") {
+          continue;
+        }
+
+        if (seen.has(rawSymbol)) continue;
+        seen.add(rawSymbol);
+        items.push({
+          ticker: rawSymbol,
+          name: displayName || rawSymbol,
+          assetClass,
+        });
+      }
+    }
+
+    return items;
+  } catch {
+    return [];
   }
 }

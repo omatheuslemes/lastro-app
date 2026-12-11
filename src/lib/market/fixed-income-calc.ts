@@ -16,6 +16,7 @@ export type FixedIncomeCalcInput = Pick<
   FixedIncomeAsset,
   "indexer" | "rate" | "invested_amount" | "applied_at"
 > & {
+  maturity_at?: string | null;
   maturity_date?: string | null;
   status?: FixedIncomeStatus | string | null;
   redeemed_amount?: number | null;
@@ -262,7 +263,7 @@ export function calculateFixedIncome(
 
   const appliedDate = normalizeIsoDate(asset.applied_at);
   const rawAsOfDate = normalizeIsoDate(options?.asOfDate) ?? getTodayIsoInSaoPaulo();
-  const maturityDate = normalizeIsoDate(asset.maturity_date);
+  const maturityDate = normalizeIsoDate(asset.maturity_at ?? asset.maturity_date);
   const effectiveEndDate =
     maturityDate && maturityDate < rawAsOfDate ? maturityDate : rawAsOfDate;
 

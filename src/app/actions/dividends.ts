@@ -3,16 +3,10 @@
 import { revalidatePath } from "next/cache";
 
 import type { ActionResult } from "@/app/actions/portfolio";
-import {
-  mapDisplayTypeToDbType,
-  parseDividendNotes,
-  round2,
-  serializeDividendNotes,
-} from "@/lib/dividends/dividend-meta";
+import { round2, stripDividendMetaEnvelope } from "@/lib/dividends/dividend-meta";
 import type { DividendDisplayType } from "@/lib/dividends/types";
-import { normalizeAssetSymbol } from "@/lib/market/symbols";
 import { createClient } from "@/lib/supabase/server";
-import type { AssetClass, Currency, Dividend, VariableAsset } from "@/types/database";
+import type { Currency, Dividend, DividendType } from "@/types/database";
 
 const VALID_DIVIDEND_TYPES = new Set<DividendDisplayType>([
   "dividendo",
@@ -36,20 +30,21 @@ function normalizeIsoDateOnly(raw: string | null | undefined): string | null {
   return match ? match[1] : null;
 }
 
-function inferAssetClassFromManualTicker(
-  ticker: string,
-  currency: Currency,
-): AssetClass {
-  if (currency === "USD") {
-    return "stock_us";
-  }
-  if (/^[A-Z]{4}11$/.test(ticker)) {
-    return "fii";
-  }
-  if (/^[A-Z]{4}(31|32|33|34|35|39)$/.test(ticker)) {
-    return "bdr";
-  }
-  return "acao_br";
+function logDividendDbError(
+  scope: string,
+  error: {
+    code?: string | null;
+    message?: string | null;
+    details?: string | null;
+    hint?: string | null;
+  } | null,
+) {
+  console.error(`[dividends:${scope}]`, {
+    code: error?.code ?? null,
+    message: error?.message ?? null,
+    details: error?.details ?? null,
+    hint: error?.hint ?? null,
+  });
 }
 
 function revalidateDividendPages() {
@@ -107,113 +102,74 @@ export async function createManualDividend(
     }
 
     let resolvedAssetId: string | null = null;
+    let resolvedTicker = rawTicker.endsWith(".SA")
+      ? rawTicker.slice(0, -3)
+      : rawTicker;
 
     if (input.assetId && input.assetId.trim()) {
       const { data: assetById } = await supabase
         .from("variable_assets")
-        .select("id")
+        .select("id, ticker")
         .eq("id", input.assetId.trim())
         .eq("user_id", user.id)
-        .maybeSingle();
+        .limit(1);
 
-      if (assetById) {
-        resolvedAssetId = assetById.id;
+      if (assetById && assetById.length > 0) {
+        resolvedAssetId = assetById[0].id;
+        resolvedTicker = assetById[0].ticker;
       }
     }
 
-    if (!resolvedAssetId) {
-      const cleanTicker = rawTicker.endsWith(".SA")
-        ? rawTicker.slice(0, -3)
-        : rawTicker;
-
-      if (!cleanTicker || cleanTicker.length > 20) {
-        return { ok: false, error: "Informe um ticker válido." };
-      }
-
+    if (!resolvedAssetId && resolvedTicker) {
       const { data: existingAssets } = await supabase
         .from("variable_assets")
-        .select("id")
+        .select("id, ticker")
         .eq("user_id", user.id)
-        .eq("ticker", cleanTicker)
+        .eq("ticker", resolvedTicker)
         .limit(1);
 
       if (existingAssets && existingAssets.length > 0) {
         resolvedAssetId = existingAssets[0].id;
-      } else {
-        const inferredClass = inferAssetClassFromManualTicker(
-          cleanTicker,
-          input.currency,
-        );
-        const normalized = normalizeAssetSymbol(cleanTicker, inferredClass);
-
-        const { data: createdAsset, error: createAssetError } = await supabase
-          .from("variable_assets")
-          .insert({
-            user_id: user.id,
-            ticker: normalized.ticker,
-            quote_symbol: normalized.quoteSymbol,
-            asset_class: inferredClass,
-            currency: input.currency,
-          })
-          .select("id")
-          .single();
-
-        if (createAssetError || !createdAsset) {
-          if (createAssetError?.code === "23505") {
-            const { data: retryAssets } = await supabase
-              .from("variable_assets")
-              .select("id")
-              .eq("user_id", user.id)
-              .eq("ticker", normalized.ticker)
-              .limit(1);
-
-            resolvedAssetId = retryAssets?.[0]?.id ?? null;
-          }
-          if (!resolvedAssetId) {
-            return {
-              ok: false,
-              error: "Não foi possível vincular o ativo ao provento.",
-            };
-          }
-        } else {
-          resolvedAssetId = createdAsset.id;
-        }
+        resolvedTicker = existingAssets[0].ticker;
       }
     }
 
-    const dbType = mapDisplayTypeToDbType(input.dividendType);
-    const encodedNotes = serializeDividendNotes(
-      {
-        status: "confirmed",
-        source: "manual",
-        currency: input.currency,
-        displayType: input.dividendType,
-      },
-      input.notes,
-    );
+    if (!resolvedTicker || resolvedTicker.length > 20) {
+      return { ok: false, error: "Informe um ticker válido." };
+    }
+
+    const cleanNotes = stripDividendMetaEnvelope(input.notes);
 
     const { data: inserted, error: insertError } = await supabase
       .from("dividends")
       .insert({
         user_id: user.id,
         asset_id: resolvedAssetId,
-        type: dbType,
-        amount: totalNetAmount,
-        quantity: null,
+        ticker: resolvedTicker,
+        dividend_type: input.dividendType as DividendType,
+        status: "confirmed",
         ex_date: null,
-        paid_at: paymentDate,
-        notes: encodedNotes,
+        payment_date: paymentDate,
+        quantity_at_ex: null,
+        amount_per_unit: null,
+        total_net_amount: totalNetAmount,
+        currency: input.currency,
+        source: "manual",
+        external_key: null,
+        notes: cleanNotes,
       })
       .select("id")
       .single();
 
     if (insertError || !inserted) {
+      logDividendDbError("create-manual", insertError);
       return { ok: false, error: "Não foi possível registrar o provento." };
     }
 
     revalidateDividendPages();
     return { ok: true, data: { id: inserted.id } };
-  } catch {
+  } catch (e) {
+    console.error("[dividends:create-manual:unexpected]", e);
     return { ok: false, error: "Erro inesperado ao registrar provento." };
   }
 }
@@ -244,39 +200,25 @@ export async function confirmPendingDividend(
       return { ok: false, error: "Sessão expirada. Faça login novamente." };
     }
 
-    const { data: existingRow, error: fetchError } = await supabase
+    const { data: existingRows, error: fetchError } = await supabase
       .from("dividends")
-      .select("*")
+      .select("id, dividend_type, payment_date, total_net_amount, notes")
       .eq("id", id)
       .eq("user_id", user.id)
-      .maybeSingle();
+      .limit(1);
 
-    if (fetchError || !existingRow) {
+    const row = existingRows?.[0] as
+      | Pick<
+          Dividend,
+          "id" | "dividend_type" | "payment_date" | "total_net_amount" | "notes"
+        >
+      | undefined;
+
+    if (fetchError || !row) {
       return { ok: false, error: "Provento não encontrado." };
     }
 
-    const row = existingRow as Dividend;
-
-    const { data: assetRow } = await supabase
-      .from("variable_assets")
-      .select("currency, asset_class")
-      .eq("id", row.asset_id)
-      .eq("user_id", user.id)
-      .maybeSingle();
-
-    const assetInfo = assetRow as Pick<
-      VariableAsset,
-      "currency" | "asset_class"
-    > | null;
-
-    const currentMeta = parseDividendNotes(
-      row.notes,
-      row.type,
-      assetInfo?.currency ?? "BRL",
-      assetInfo?.asset_class,
-    );
-
-    let nextAmount = Number(row.amount);
+    let nextAmount = Number(row.total_net_amount);
     if (overrides?.totalNetAmount !== undefined) {
       if (!isPositiveFinite(overrides.totalNetAmount)) {
         return { ok: false, error: "Informe um valor líquido maior que zero." };
@@ -287,7 +229,7 @@ export async function confirmPendingDividend(
       }
     }
 
-    let nextPaymentDate = row.paid_at;
+    let nextPaymentDate = row.payment_date;
     if (overrides?.paymentDate !== undefined) {
       const normalizedDate = normalizeIsoDateOnly(overrides.paymentDate);
       if (!normalizedDate) {
@@ -296,47 +238,41 @@ export async function confirmPendingDividend(
       nextPaymentDate = normalizedDate;
     }
 
-    let nextDisplayType = currentMeta.displayType;
+    let nextDividendType: DividendType = row.dividend_type;
     if (overrides?.dividendType !== undefined) {
       if (!VALID_DIVIDEND_TYPES.has(overrides.dividendType)) {
         return { ok: false, error: "Tipo de provento inválido." };
       }
-      nextDisplayType = overrides.dividendType;
+      nextDividendType = overrides.dividendType as DividendType;
     }
 
-    const nextUserNotes =
-      overrides?.notes !== undefined ? overrides.notes : currentMeta.userNotes;
-
-    const updatedNotes = serializeDividendNotes(
-      {
-        status: "confirmed",
-        source: currentMeta.source,
-        externalKey: currentMeta.externalKey,
-        amountPerUnit: currentMeta.amountPerUnit,
-        currency: currentMeta.currency,
-        displayType: nextDisplayType,
-      },
-      nextUserNotes,
-    );
+    const nextNotes =
+      overrides?.notes !== undefined
+        ? stripDividendMetaEnvelope(overrides.notes)
+        : stripDividendMetaEnvelope(row.notes);
 
     const { error: updateError } = await supabase
       .from("dividends")
       .update({
-        type: mapDisplayTypeToDbType(nextDisplayType),
-        amount: nextAmount,
-        paid_at: nextPaymentDate,
-        notes: updatedNotes,
+        status: "confirmed",
+        dividend_type: nextDividendType,
+        total_net_amount: nextAmount,
+        payment_date: nextPaymentDate,
+        notes: nextNotes,
+        updated_at: new Date().toISOString(),
       })
       .eq("id", id)
       .eq("user_id", user.id);
 
     if (updateError) {
+      logDividendDbError("confirm", updateError);
       return { ok: false, error: "Não foi possível confirmar o provento." };
     }
 
     revalidateDividendPages();
     return { ok: true };
-  } catch {
+  } catch (e) {
+    console.error("[dividends:confirm:unexpected]", e);
     return { ok: false, error: "Erro inesperado ao confirmar provento." };
   }
 }
@@ -357,45 +293,24 @@ export async function dismissPendingDividend(id: string): Promise<ActionResult> 
       return { ok: false, error: "Sessão expirada. Faça login novamente." };
     }
 
-    const { data: existingRow, error: fetchError } = await supabase
-      .from("dividends")
-      .select("*")
-      .eq("id", id)
-      .eq("user_id", user.id)
-      .maybeSingle();
-
-    if (fetchError || !existingRow) {
-      return { ok: false, error: "Provento não encontrado." };
-    }
-
-    const row = existingRow as Dividend;
-    const currentMeta = parseDividendNotes(row.notes, row.type, "BRL");
-
-    const updatedNotes = serializeDividendNotes(
-      {
-        status: "dismissed",
-        source: currentMeta.source,
-        externalKey: currentMeta.externalKey,
-        amountPerUnit: currentMeta.amountPerUnit,
-        currency: currentMeta.currency,
-        displayType: currentMeta.displayType,
-      },
-      currentMeta.userNotes,
-    );
-
     const { error: updateError } = await supabase
       .from("dividends")
-      .update({ notes: updatedNotes })
+      .update({
+        status: "dismissed",
+        updated_at: new Date().toISOString(),
+      })
       .eq("id", id)
       .eq("user_id", user.id);
 
     if (updateError) {
+      logDividendDbError("dismiss", updateError);
       return { ok: false, error: "Não foi possível descartar o evento." };
     }
 
     revalidateDividendPages();
     return { ok: true };
-  } catch {
+  } catch (e) {
+    console.error("[dividends:dismiss:unexpected]", e);
     return { ok: false, error: "Erro inesperado ao descartar evento." };
   }
 }
@@ -423,12 +338,14 @@ export async function deleteDividend(id: string): Promise<ActionResult> {
       .eq("user_id", user.id);
 
     if (deleteError) {
+      logDividendDbError("delete", deleteError);
       return { ok: false, error: "Não foi possível excluir o provento." };
     }
 
     revalidateDividendPages();
     return { ok: true };
-  } catch {
+  } catch (e) {
+    console.error("[dividends:delete:unexpected]", e);
     return { ok: false, error: "Erro inesperado ao excluir provento." };
   }
 }
