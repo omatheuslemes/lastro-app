@@ -155,6 +155,7 @@ function resolveTradedAtTimestamp(executedAt: string | null | undefined): string
 
 function revalidatePortfolioPages() {
   revalidatePath("/carteira");
+  revalidatePath("/proventos");
   revalidatePath("/");
 }
 

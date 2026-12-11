@@ -19,16 +19,19 @@ import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui-lastro/empty-state";
 import { Money, Percent } from "@/components/ui-lastro/money";
 import { formatBRL } from "@/lib/format";
+import type { AllocationTargetsMap } from "@/lib/portfolio/allocation-targets";
 import type { PortfolioSnapshot } from "@/lib/portfolio/types";
 
 export function OverviewView({
   snapshot,
   monthDividendsBrl,
   pendingDividendsCount,
+  allocationTargets = null,
 }: {
   snapshot: PortfolioSnapshot;
   monthDividendsBrl: number;
   pendingDividendsCount: number;
+  allocationTargets?: AllocationTargetsMap | null;
 }) {
   const [isAddOpen, setIsAddOpen] = useState(false);
 
@@ -229,7 +232,10 @@ export function OverviewView({
           {/* Alocação + Maiores Posições */}
           <div className="grid w-full min-w-0 max-w-full grid-cols-1 gap-6 lg:grid-cols-2">
             <div className="min-w-0">
-              <AllocationCard groups={snapshot.groups} />
+              <AllocationCard
+                groups={snapshot.groups}
+                allocationTargets={allocationTargets}
+              />
             </div>
             <div className="min-w-0">
               <TopPositionsCard snapshot={snapshot} />

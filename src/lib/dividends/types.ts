@@ -72,6 +72,23 @@ export interface DividendAssetOption {
   quantity: number;
 }
 
+export type DividendRankingPeriod = "12m" | "year" | "all";
+
+export interface DividendAssetRankingRow {
+  ticker: string;
+  assetClass: AssetClass;
+  paymentsCount: number;
+  totalBrl: number;
+  sharePercent: number;
+  investedBrl: number | null;
+  yoc12m: number | null;
+}
+
+export type DividendAssetRankingByPeriod = Record<
+  DividendRankingPeriod,
+  DividendAssetRankingRow[]
+>;
+
 export interface DividendsOverview {
   pendingQueue: DividendItem[];
   confirmedList: DividendItem[];
@@ -79,6 +96,9 @@ export interface DividendsOverview {
   yearTotalBrl: number;
   last12MonthsTotalBrl: number;
   monthlyAverage12mBrl: number;
+  eligibleInvestedBrl: number;
+  portfolioYoC12m: number | null;
+  assetRanking: DividendAssetRankingByPeriod;
   monthlySeries: MonthlyDividendPoint[];
   usdBrlRate: number | null;
   missingFxRate: boolean;

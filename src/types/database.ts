@@ -13,6 +13,12 @@
 
 export type ThemePreference = "system" | "light" | "dark";
 
+export type AllocationPresetId =
+  | "all_weather"
+  | "renda_br"
+  | "crescimento_global"
+  | "custom";
+
 export type AssetClass =
   | "acao_br"
   | "fii"
@@ -92,6 +98,8 @@ export interface UserSettings {
   theme: ThemePreference;
   hide_balances: boolean;
   last_manual_sync: string | null;
+  allocation_preset: AllocationPresetId | null;
+  allocation_targets: Record<string, number> | null;
   created_at: string;
   updated_at: string;
 }

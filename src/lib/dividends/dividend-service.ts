@@ -6,6 +6,7 @@ import { createClient } from "@/lib/supabase/server";
 import type { Dividend, QuoteCacheRow, VariableAsset } from "@/types/database";
 
 import { round2, stripDividendMetaEnvelope } from "./dividend-meta";
+import { computeDividendsAnalytics } from "./dividend-ranking";
 import type {
   DividendAssetOption,
   DividendDisplayType,
@@ -92,7 +93,9 @@ export async function getDividendsOverview(
       .order("created_at", { ascending: false }),
     supabase
       .from("variable_assets")
-      .select("id, ticker, name, asset_class, currency, quantity")
+      .select(
+        "id, ticker, name, asset_class, currency, quantity, average_price, total_invested",
+      )
       .eq("user_id", userId)
       .order("ticker", { ascending: true }),
     supabase
@@ -122,7 +125,14 @@ export async function getDividendsOverview(
 
   const assets = (assetsRes.data ?? []) as Pick<
     VariableAsset,
-    "id" | "ticker" | "name" | "asset_class" | "currency" | "quantity"
+    | "id"
+    | "ticker"
+    | "name"
+    | "asset_class"
+    | "currency"
+    | "quantity"
+    | "average_price"
+    | "total_invested"
   >[];
 
   const assetsById = new Map<string, (typeof assets)[number]>();
@@ -135,12 +145,19 @@ export async function getDividendsOverview(
   const hasActiveUsdDividend = rawDividends.some(
     (row) => row.status !== "dismissed" && row.currency === "USD",
   );
+  const hasActiveUsdEligibleAsset = assets.some(
+    (asset) =>
+      safeFinite(asset.quantity, 0) > 0 &&
+      asset.asset_class !== "cripto" &&
+      asset.currency === "USD",
+  );
 
   // NUNCA chama API externa (refreshQuotes) no SSR: usa apenas o cache disponível.
   const fxRow = (fxRes.data as Pick<QuoteCacheRow, "symbol" | "price"> | null) ?? null;
   const rawFxPrice = fxRow ? safeFinite(fxRow.price, 0) : 0;
   const usdBrlRate = rawFxPrice > 0 ? rawFxPrice : null;
-  const missingFxRate = hasActiveUsdDividend && usdBrlRate === null;
+  const missingFxRate =
+    (hasActiveUsdDividend || hasActiveUsdEligibleAsset) && usdBrlRate === null;
 
   const pendingQueue: DividendItem[] = [];
   const confirmedList: DividendItem[] = [];
@@ -252,6 +269,26 @@ export async function getDividendsOverview(
   last12MonthsTotalBrl = round2(last12MonthsTotalBrl);
   const monthlyAverage12mBrl = round2(last12MonthsTotalBrl / 12);
 
+  const last12MonthKeys = new Set<string>(
+    monthlySeries.map((point) => point.monthKey),
+  );
+
+  const analytics = computeDividendsAnalytics({
+    confirmedList,
+    custodyAssets: assets.map((a) => ({
+      ticker: a.ticker,
+      assetClass: a.asset_class,
+      currency: a.currency,
+      quantity: safeFinite(a.quantity, 0),
+      averagePrice: safeFinite(a.average_price, 0),
+      totalInvested: safeFinite(a.total_invested, Number.NaN),
+    })),
+    last12MonthKeys,
+    currentYear,
+    last12MonthsTotalBrl,
+    usdBrlRate,
+  });
+
   // Opções para o modal rápido: prioriza ativos em custódia, com fallback para todos cadastrados.
   const activeOptions = assets.filter((a) => safeFinite(a.quantity, 0) > 0);
   const optionSource = activeOptions.length > 0 ? activeOptions : assets;
@@ -271,6 +308,9 @@ export async function getDividendsOverview(
     yearTotalBrl,
     last12MonthsTotalBrl,
     monthlyAverage12mBrl,
+    eligibleInvestedBrl: analytics.eligibleInvestedBrl,
+    portfolioYoC12m: analytics.portfolioYoC12m,
+    assetRanking: analytics.assetRanking,
     monthlySeries,
     usdBrlRate,
     missingFxRate,

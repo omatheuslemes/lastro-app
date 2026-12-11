@@ -1,8 +1,10 @@
-import { ChevronRight } from "lucide-react";
+import { ArrowUpRight, ChevronRight } from "lucide-react";
 import Link from "next/link";
 
 import { Card } from "@/components/ui/card";
 import { Money, Percent } from "@/components/ui-lastro/money";
+import { formatPercent } from "@/lib/format";
+import type { AllocationTargetsMap } from "@/lib/portfolio/allocation-targets";
 import type { PortfolioClassKey, PortfolioGroup } from "@/lib/portfolio/types";
 import { cn } from "@/lib/utils";
 
@@ -17,10 +19,17 @@ const CLASS_BAR_COLORS: Record<PortfolioClassKey, string> = {
   cripto: "bg-violet-600 dark:bg-violet-400",
 };
 
-export function AllocationCard({ groups }: { groups: PortfolioGroup[] }) {
+export function AllocationCard({
+  groups,
+  allocationTargets = null,
+}: {
+  groups: PortfolioGroup[];
+  allocationTargets?: AllocationTargetsMap | null;
+}) {
   const sortedGroups = [...groups].sort(
     (a, b) => b.allocationPercent - a.allocationPercent,
   );
+  const hasTargets = allocationTargets !== null;
 
   return (
     <Card className="w-full min-w-0 max-w-full gap-4 overflow-hidden p-4 md:p-5">
@@ -33,10 +42,23 @@ export function AllocationCard({ groups }: { groups: PortfolioGroup[] }) {
             Toque em uma classe para filtrar na carteira
           </p>
         </div>
-        <span className="shrink-0 text-xs text-muted-foreground font-numeric">
-          {sortedGroups.length}{" "}
-          {sortedGroups.length === 1 ? "classe" : "classes"}
-        </span>
+
+        <div className="flex shrink-0 items-center gap-2.5 text-xs">
+          <span className="text-muted-foreground font-numeric">
+            {sortedGroups.length}{" "}
+            {sortedGroups.length === 1 ? "classe" : "classes"}
+          </span>
+          {hasTargets && (
+            <Link
+              href="/carteira?aba=metas"
+              prefetch={true}
+              className="inline-flex items-center gap-0.5 font-medium text-foreground transition-colors hover:text-gain"
+            >
+              Aporte
+              <ArrowUpRight className="size-3" />
+            </Link>
+          )}
+        </div>
       </div>
 
       {/* Barra horizontal segmentada pura */}
@@ -64,40 +86,60 @@ export function AllocationCard({ groups }: { groups: PortfolioGroup[] }) {
 
       {/* Lista alinhada */}
       <div className="w-full min-w-0 max-w-full divide-y overflow-hidden rounded-lg border">
-        {sortedGroups.map((group) => (
-          <Link
-            key={group.assetClass}
-            href={`/carteira?classe=${group.assetClass}`}
-            prefetch={true}
-            className="flex w-full min-w-0 items-center justify-between gap-2 px-3 py-2.5 text-xs transition-colors hover:bg-muted/40 sm:gap-3"
-          >
-            <div className="flex min-w-0 flex-1 items-center gap-2">
-              <span
-                aria-hidden="true"
-                className={cn(
-                  "size-2.5 shrink-0 rounded-xs",
-                  CLASS_BAR_COLORS[group.assetClass],
-                )}
-              />
-              <span className="truncate font-medium text-foreground">
-                {group.label}
-              </span>
-              <span className="shrink-0 text-muted-foreground font-numeric">
-                ({group.items.length})
-              </span>
-            </div>
+        {sortedGroups.map((group) => {
+          const targetPct = hasTargets
+            ? (allocationTargets[group.assetClass] ?? 0)
+            : null;
 
-            <div className="flex shrink-0 items-center gap-2 text-right sm:gap-2.5">
-              <span className="font-medium text-foreground">
-                <Money value={group.totalValueBrl} />
-              </span>
-              <span className="w-12 text-right text-muted-foreground font-numeric sm:w-14">
-                <Percent value={group.allocationPercent} />
-              </span>
-              <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
-            </div>
-          </Link>
-        ))}
+          return (
+            <Link
+              key={group.assetClass}
+              href={`/carteira?classe=${group.assetClass}`}
+              prefetch={true}
+              className="flex w-full min-w-0 items-center justify-between gap-2 px-3 py-2.5 text-xs transition-colors hover:bg-muted/40 sm:gap-3"
+            >
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "size-2.5 shrink-0 rounded-xs",
+                    CLASS_BAR_COLORS[group.assetClass],
+                  )}
+                />
+                <span className="truncate font-medium text-foreground">
+                  {group.label}
+                </span>
+                <span className="shrink-0 text-muted-foreground font-numeric">
+                  ({group.items.length})
+                </span>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-2 text-right sm:gap-2.5">
+                {targetPct !== null ? (
+                  <div className="flex flex-col items-end sm:flex-row sm:items-center sm:gap-2.5">
+                    <span className="font-medium text-foreground">
+                      <Money value={group.totalValueBrl} />
+                    </span>
+                    <span className="text-[11px] text-muted-foreground font-numeric sm:text-xs">
+                      {formatPercent(group.allocationPercent, { digits: 1 })} ·
+                      meta {targetPct}%
+                    </span>
+                  </div>
+                ) : (
+                  <>
+                    <span className="font-medium text-foreground">
+                      <Money value={group.totalValueBrl} />
+                    </span>
+                    <span className="w-12 text-right text-muted-foreground font-numeric sm:w-14">
+                      <Percent value={group.allocationPercent} />
+                    </span>
+                  </>
+                )}
+                <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
+              </div>
+            </Link>
+          );
+        })}
       </div>
     </Card>
   );

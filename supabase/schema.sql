@@ -95,13 +95,22 @@ CREATE TABLE IF NOT EXISTS public.macro_rates_cache (
 -- 2. Configurações do usuário (1 linha por usuário)
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS public.user_settings (
-  user_id           uuid PRIMARY KEY REFERENCES auth.users (id) ON DELETE CASCADE,
-  theme             public.theme_preference NOT NULL DEFAULT 'system',
-  hide_balances     boolean NOT NULL DEFAULT false,
-  last_manual_sync  timestamptz,
-  created_at        timestamptz NOT NULL DEFAULT now(),
-  updated_at        timestamptz NOT NULL DEFAULT now()
+  user_id             uuid PRIMARY KEY REFERENCES auth.users (id) ON DELETE CASCADE,
+  theme               public.theme_preference NOT NULL DEFAULT 'system',
+  hide_balances       boolean NOT NULL DEFAULT false,
+  last_manual_sync    timestamptz,
+  allocation_preset   text CHECK (
+    allocation_preset IS NULL
+    OR allocation_preset IN ('all_weather', 'renda_br', 'crescimento_global', 'custom')
+  ),
+  allocation_targets  jsonb,
+  created_at          timestamptz NOT NULL DEFAULT now(),
+  updated_at          timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE public.user_settings
+  ADD COLUMN IF NOT EXISTS allocation_preset text,
+  ADD COLUMN IF NOT EXISTS allocation_targets jsonb;
 
 -- -----------------------------------------------------------------------------
 -- 3. Renda variável

@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { AddDividendDialog } from "@/components/dividends/add-dividend-dialog";
 import { ConfirmedDividendsList } from "@/components/dividends/confirmed-dividends-list";
 import { DividendsBarChart } from "@/components/dividends/dividends-bar-chart";
+import { DividendsRankingCard } from "@/components/dividends/dividends-ranking-card";
 import { PendingDividendsQueue } from "@/components/dividends/pending-dividends-queue";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -16,6 +17,7 @@ import type {
   DividendSyncSummary,
   DividendsOverview,
 } from "@/lib/dividends/types";
+import { formatPercent } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 export function DividendsView({ overview }: { overview: DividendsOverview }) {
@@ -116,12 +118,12 @@ export function DividendsView({ overview }: { overview: DividendsOverview }) {
         </div>
       )}
 
-      {/* 3 KPIs no topo */}
+      {/* 4 KPIs no topo */}
       <section
         aria-label="Resumo de proventos"
-        className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:gap-4"
+        className="grid grid-cols-2 gap-3 lg:grid-cols-4 md:gap-4"
       >
-        <Card className="gap-1.5 px-4 py-4 md:px-5 md:py-5">
+        <Card className="min-w-0 gap-1.5 px-4 py-4 md:px-5 md:py-5">
           <p className="truncate text-xs font-medium text-muted-foreground">
             Recebido no Mês
           </p>
@@ -136,7 +138,7 @@ export function DividendsView({ overview }: { overview: DividendsOverview }) {
           </p>
         </Card>
 
-        <Card className="gap-1.5 px-4 py-4 md:px-5 md:py-5">
+        <Card className="min-w-0 gap-1.5 px-4 py-4 md:px-5 md:py-5">
           <p className="truncate text-xs font-medium text-muted-foreground">
             Recebido no Ano
           </p>
@@ -151,7 +153,7 @@ export function DividendsView({ overview }: { overview: DividendsOverview }) {
           </p>
         </Card>
 
-        <Card className="col-span-2 gap-1.5 px-4 py-4 sm:col-span-1 md:px-5 md:py-5">
+        <Card className="min-w-0 gap-1.5 px-4 py-4 md:px-5 md:py-5">
           <p className="truncate text-xs font-medium text-muted-foreground">
             Média Mensal (12m)
           </p>
@@ -162,6 +164,27 @@ export function DividendsView({ overview }: { overview: DividendsOverview }) {
             Total 12m: <Money value={overview.last12MonthsTotalBrl} />
           </p>
         </Card>
+
+        <Card className="min-w-0 gap-1.5 px-4 py-4 md:px-5 md:py-5">
+          <p className="truncate text-xs font-medium text-muted-foreground">
+            Yield on Cost (12m)
+          </p>
+          <p
+            className={cn(
+              "truncate text-xl font-semibold tracking-tight font-numeric md:text-2xl",
+              overview.portfolioYoC12m !== null && overview.portfolioYoC12m > 0
+                ? "text-gain"
+                : undefined,
+            )}
+          >
+            {overview.portfolioYoC12m !== null
+              ? formatPercent(overview.portfolioYoC12m)
+              : "—"}
+          </p>
+          <p className="truncate text-xs text-muted-foreground">
+            sobre <Money value={overview.eligibleInvestedBrl} /> em RV
+          </p>
+        </Card>
       </section>
 
       {/* Fila de confirmação rápida (sempre no topo quando houver pendentes) */}
@@ -169,6 +192,9 @@ export function DividendsView({ overview }: { overview: DividendsOverview }) {
 
       {/* Gráfico mensal de barras (últimos 12 meses) */}
       <DividendsBarChart series={overview.monthlySeries} />
+
+      {/* Ranking tabular de pagadores por ativo */}
+      <DividendsRankingCard ranking={overview.assetRanking} />
 
       {/* Histórico de proventos confirmados */}
       <ConfirmedDividendsList

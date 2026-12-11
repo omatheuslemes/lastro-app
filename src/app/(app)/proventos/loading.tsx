@@ -16,22 +16,27 @@ export default function ProventosLoading() {
         </div>
       </div>
 
-      {/* 3 KPIs */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:gap-4">
-        <Card className="gap-2 px-4 py-4 md:px-5 md:py-5">
-          <Skeleton className="h-3.5 w-28" />
-          <Skeleton className="h-7 w-28" />
-          <Skeleton className="h-3.5 w-24" />
+      {/* 4 KPIs */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 md:gap-4">
+        <Card className="min-w-0 gap-2 px-4 py-4 md:px-5 md:py-5">
+          <Skeleton className="h-3.5 w-24 max-w-full" />
+          <Skeleton className="h-7 w-28 max-w-full" />
+          <Skeleton className="h-3.5 w-24 max-w-full" />
         </Card>
-        <Card className="gap-2 px-4 py-4 md:px-5 md:py-5">
-          <Skeleton className="h-3.5 w-28" />
-          <Skeleton className="h-7 w-28" />
-          <Skeleton className="h-3.5 w-24" />
+        <Card className="min-w-0 gap-2 px-4 py-4 md:px-5 md:py-5">
+          <Skeleton className="h-3.5 w-24 max-w-full" />
+          <Skeleton className="h-7 w-28 max-w-full" />
+          <Skeleton className="h-3.5 w-24 max-w-full" />
         </Card>
-        <Card className="col-span-2 gap-2 px-4 py-4 sm:col-span-1 md:px-5 md:py-5">
-          <Skeleton className="h-3.5 w-32" />
-          <Skeleton className="h-7 w-28" />
-          <Skeleton className="h-3.5 w-36" />
+        <Card className="min-w-0 gap-2 px-4 py-4 md:px-5 md:py-5">
+          <Skeleton className="h-3.5 w-28 max-w-full" />
+          <Skeleton className="h-7 w-28 max-w-full" />
+          <Skeleton className="h-3.5 w-32 max-w-full" />
+        </Card>
+        <Card className="min-w-0 gap-2 px-4 py-4 md:px-5 md:py-5">
+          <Skeleton className="h-3.5 w-28 max-w-full" />
+          <Skeleton className="h-7 w-24 max-w-full" />
+          <Skeleton className="h-3.5 w-28 max-w-full" />
         </Card>
       </div>
 

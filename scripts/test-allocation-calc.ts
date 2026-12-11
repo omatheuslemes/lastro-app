@@ -1,0 +1,485 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import * as nodeModule from "node:module";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
+const PROJECT_ROOT = path.resolve(SCRIPT_DIR, "..");
+
+interface ResolveContext {
+  parentURL?: string;
+}
+
+type NextResolveFn = (specifier: string, context: ResolveContext) => unknown;
+
+type RegisterHooksFn = (hooks: {
+  resolve: (
+    specifier: string,
+    context: ResolveContext,
+    nextResolve: NextResolveFn,
+  ) => unknown;
+}) => void;
+
+const registerHooks = (
+  nodeModule as unknown as { registerHooks?: RegisterHooksFn }
+).registerHooks;
+
+registerHooks?.({
+  resolve(
+    specifier: string,
+    context: ResolveContext,
+    nextResolve: NextResolveFn,
+  ) {
+    if (specifier.startsWith("@/")) {
+      const mapped = path.join(PROJECT_ROOT, "src", specifier.slice(2));
+      for (const candidate of [mapped, `${mapped}.ts`, `${mapped}.tsx`]) {
+        if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+          return nextResolve(pathToFileURL(candidate).href, context);
+        }
+      }
+    }
+
+    if (
+      (specifier.startsWith("./") || specifier.startsWith("../")) &&
+      context.parentURL?.startsWith("file:")
+    ) {
+      const parentDir = path.dirname(fileURLToPath(context.parentURL));
+      const resolvedBase = path.resolve(parentDir, specifier);
+      if (!fs.existsSync(resolvedBase)) {
+        for (const ext of [".ts", ".tsx"]) {
+          const withExt = `${resolvedBase}${ext}`;
+          if (fs.existsSync(withExt) && fs.statSync(withExt).isFile()) {
+            return nextResolve(pathToFileURL(withExt).href, context);
+          }
+        }
+      }
+    }
+
+    return nextResolve(specifier, context);
+  },
+});
+
+const {
+  ALLOCATION_PRESETS,
+  ALLOCATION_PRESET_LIST,
+  calculateRebalancePlan,
+  parseStoredAllocationTargets,
+  validateAllocationTargets,
+} = await import("../src/lib/portfolio/allocation-targets");
+
+const { computeDividendsAnalytics } = await import(
+  "../src/lib/dividends/dividend-ranking"
+);
+
+function assertPlanFinite(
+  plan: ReturnType<typeof calculateRebalancePlan>,
+  label: string,
+) {
+  for (const key of [
+    "totalPatrimonyBrl",
+    "contributionBrl",
+    "projectedTotal",
+    "totalDeficitBrl",
+    "totalSuggestedBrl",
+  ] as const) {
+    assert.equal(
+      Number.isFinite(plan[key]),
+      true,
+      `[${label}] Campo '${key}' não é finito: ${String(plan[key])}`,
+    );
+  }
+
+  for (const row of plan.rows) {
+    for (const key of [
+      "currentValueBrl",
+      "currentPct",
+      "targetPct",
+      "deviationPct",
+      "targetValueAfter",
+      "deficitBrl",
+      "suggestedBrl",
+      "projectedValueAfter",
+      "projectedPctAfter",
+    ] as const) {
+      assert.equal(
+        Number.isFinite(row[key]),
+        true,
+        `[${label}:${row.assetClass}] Campo '${key}' não é finito: ${String(row[key])}`,
+      );
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 1. Validação dos 3 Presets Oficiais + validateAllocationTargets
+// ---------------------------------------------------------------------------
+{
+  assert.equal(ALLOCATION_PRESET_LIST.length, 3);
+
+  for (const preset of ALLOCATION_PRESET_LIST) {
+    const res = validateAllocationTargets(preset.targets);
+    assert.equal(
+      res.ok,
+      true,
+      `Preset '${preset.id}' deveria ser válido e somar 100%`,
+    );
+  }
+
+  assert.equal(ALLOCATION_PRESETS.all_weather.targets.renda_fixa, 55);
+  assert.equal(ALLOCATION_PRESETS.renda_br.targets.acao_br, 45);
+  assert.equal(ALLOCATION_PRESETS.crescimento_global.targets.etf_us, 40);
+
+  // Soma != 100 deve falhar
+  const invalidSum = validateAllocationTargets({
+    ...ALLOCATION_PRESETS.all_weather.targets,
+    renda_fixa: 50,
+  });
+  assert.equal(invalidSum.ok, false);
+
+  // Chave inválida deve falhar
+  const invalidKey = validateAllocationTargets({
+    ...ALLOCATION_PRESETS.all_weather.targets,
+    coe: 0,
+  });
+  assert.equal(invalidKey.ok, false);
+
+  // Decimal não-inteiro deve falhar
+  const nonInteger = validateAllocationTargets({
+    ...ALLOCATION_PRESETS.all_weather.targets,
+    renda_fixa: 54.5,
+    cripto: 5.5,
+  });
+  assert.equal(nonInteger.ok, false);
+
+  // parseStoredAllocationTargets resiliente
+  assert.equal(parseStoredAllocationTargets(null), null);
+  assert.equal(parseStoredAllocationTargets({ renda_fixa: 40 }), null);
+  assert.notEqual(
+    parseStoredAllocationTargets(ALLOCATION_PRESETS.renda_br.targets),
+    null,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 2. Carteira Vazia (zero NaN/Infinity com aporte = 0 e aporte > 0)
+// ---------------------------------------------------------------------------
+{
+  const emptySnapshot = {
+    totalPatrimonyBrl: 0,
+    groups: [],
+  };
+
+  // Sem aporte
+  const zeroPlan = calculateRebalancePlan(
+    emptySnapshot,
+    ALLOCATION_PRESETS.all_weather.targets,
+    0,
+  );
+  assertPlanFinite(zeroPlan, "Carteira vazia sem aporte");
+  assert.equal(zeroPlan.totalSuggestedBrl, 0);
+  assert.equal(zeroPlan.rows.length, 5); // 5 classes com targetPct > 0
+  for (const row of zeroPlan.rows) {
+    assert.equal(row.currentPct, 0);
+    assert.equal(row.suggestedBrl, 0);
+    assert.equal(row.projectedPctAfter, 0);
+  }
+
+  // Com aporte de R$ 2.000,00 na carteira vazia
+  const fundedPlan = calculateRebalancePlan(
+    emptySnapshot,
+    ALLOCATION_PRESETS.all_weather.targets,
+    2000,
+  );
+  assertPlanFinite(fundedPlan, "Carteira vazia com R$ 2.000");
+  assert.equal(fundedPlan.totalSuggestedBrl, 2000);
+  assert.equal(fundedPlan.rows[0]?.assetClass, "renda_fixa");
+  assert.equal(fundedPlan.rows[0]?.suggestedBrl, 1100); // 55%
+  assert.equal(fundedPlan.rows[0]?.projectedPctAfter, 55);
+}
+
+// ---------------------------------------------------------------------------
+// 3. Carteira Desbalanceada: 1 classe ACIMA da meta e 2 ABAIXO (somente compra)
+// ---------------------------------------------------------------------------
+{
+  const targets = {
+    acao_br: 45,
+    fii: 30,
+    etf_br: 0,
+    bdr: 0,
+    stock_us: 0,
+    etf_us: 0,
+    cripto: 0,
+    renda_fixa: 25,
+  };
+
+  // Patrimônio atual = R$ 10.000:
+  // - acao_br: R$ 6.000 (60% vs meta 45% => +15 p.p., ACIMA da meta)
+  // - fii: R$ 2.000 (20% vs meta 30% => -10 p.p., ABAIXO da meta)
+  // - renda_fixa: R$ 2.000 (20% vs meta 25% => -5 p.p., ABAIXO da meta)
+  const unbalancedSnapshot = {
+    totalPatrimonyBrl: 10_000,
+    groups: [
+      {
+        kind: "variable" as const,
+        assetClass: "acao_br" as const,
+        label: "Ações BR",
+        totalValueBrl: 6_000,
+        totalInvestedBrl: 5_000,
+        totalGainBrl: 1_000,
+        totalGainPercent: 20,
+        allocationPercent: 60,
+        items: [],
+      },
+      {
+        kind: "variable" as const,
+        assetClass: "fii" as const,
+        label: "FIIs",
+        totalValueBrl: 2_000,
+        totalInvestedBrl: 2_000,
+        totalGainBrl: 0,
+        totalGainPercent: 0,
+        allocationPercent: 20,
+        items: [],
+      },
+      {
+        kind: "fixed_income" as const,
+        assetClass: "renda_fixa" as const,
+        label: "Renda Fixa",
+        totalValueBrl: 2_000,
+        totalInvestedBrl: 1_900,
+        totalGainBrl: 100,
+        totalGainPercent: 5.26,
+        allocationPercent: 20,
+        items: [],
+      },
+    ],
+  };
+
+  const plan = calculateRebalancePlan(unbalancedSnapshot, targets, 1_000);
+  assertPlanFinite(plan, "Desbalanceada 1 acima + 2 abaixo");
+
+  // Soma exata ao centavo
+  const sumCents = plan.rows.reduce(
+    (acc, r) => acc + Math.round(r.suggestedBrl * 100),
+    0,
+  );
+  assert.equal(sumCents, 100_000); // R$ 1.000,00
+  assert.equal(plan.totalSuggestedBrl, 1_000);
+
+  const acaoRow = plan.rows.find((r) => r.assetClass === "acao_br");
+  const fiiRow = plan.rows.find((r) => r.assetClass === "fii");
+  const rfRow = plan.rows.find((r) => r.assetClass === "renda_fixa");
+
+  assert.ok(acaoRow && fiiRow && rfRow);
+  // NUNCA sugere venda nem aporte na classe já acima do targetValueAfter (4950 < 6000)
+  assert.equal(acaoRow.suggestedBrl, 0);
+  assert.equal(acaoRow.deviationPct, 15);
+
+  // Prioridade: FIIs (-10 p.p., déficit 1.300) > Renda Fixa (-5 p.p., déficit 750) > Ações BR (0)
+  assert.equal(plan.rows[0]?.assetClass, "fii");
+  assert.equal(plan.rows[1]?.assetClass, "renda_fixa");
+  assert.equal(plan.rows[2]?.assetClass, "acao_br");
+  assert.equal(fiiRow.suggestedBrl > rfRow.suggestedBrl, true);
+  assert.equal(fiiRow.suggestedBrl, 634.15);
+  assert.equal(rfRow.suggestedBrl, 365.85);
+}
+
+// ---------------------------------------------------------------------------
+// 4. Compensação exata dos centavos (diferença de R$ 0,01 em dízimas)
+// ---------------------------------------------------------------------------
+{
+  const equalThreeWayTargets = {
+    acao_br: 34,
+    fii: 33,
+    etf_br: 0,
+    bdr: 0,
+    stock_us: 0,
+    etf_us: 0,
+    cripto: 0,
+    renda_fixa: 33,
+  };
+
+  // Força 3 déficits idênticos: cada um com déficit de R$ 1.000 => 1/3 exato do aporte
+  const trickySnapshot = {
+    totalPatrimonyBrl: 2_000,
+    groups: [
+      {
+        kind: "variable" as const,
+        assetClass: "acao_br" as const,
+        label: "Ações BR",
+        totalValueBrl: 700, // targetValueAfter em R$ 3.000 = 1.020 => déficit 320
+        totalInvestedBrl: 700,
+        totalGainBrl: 0,
+        totalGainPercent: 0,
+        allocationPercent: 35,
+        items: [],
+      },
+      {
+        kind: "variable" as const,
+        assetClass: "fii" as const,
+        label: "FIIs",
+        totalValueBrl: 670, // targetValueAfter = 990 => déficit 320
+        totalInvestedBrl: 670,
+        totalGainBrl: 0,
+        totalGainPercent: 0,
+        allocationPercent: 33.5,
+        items: [],
+      },
+      {
+        kind: "fixed_income" as const,
+        assetClass: "renda_fixa" as const,
+        label: "Renda Fixa",
+        totalValueBrl: 670, // targetValueAfter = 990 => déficit 320
+        totalInvestedBrl: 670,
+        totalGainBrl: 0,
+        totalGainPercent: 0,
+        allocationPercent: 33.5,
+        items: [],
+      },
+    ],
+  };
+
+  for (const contribution of [1000, 100.01, 500, 333.33, 1234.57, 0.01, 0.02]) {
+    const plan = calculateRebalancePlan(
+      trickySnapshot,
+      equalThreeWayTargets,
+      contribution,
+    );
+    assertPlanFinite(plan, `Centavos exatos (${contribution})`);
+
+    const expectedCents = Math.round(contribution * 100);
+    const actualCents = plan.rows.reduce(
+      (sum, row) => sum + Math.round(row.suggestedBrl * 100),
+      0,
+    );
+    assert.equal(
+      actualCents,
+      expectedCents,
+      `Soma dos centavos (${actualCents}) divergiu do aporte (${expectedCents})`,
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 5. Proventos v2: Yield on Cost (12m) + Ranking por Ativo (sem NaN/Infinity)
+// ---------------------------------------------------------------------------
+{
+  const last12MonthKeys = new Set([
+    "2026-01",
+    "2026-02",
+    "2026-03",
+    "2026-04",
+    "2026-05",
+    "2026-06",
+    "2026-07",
+    "2026-08",
+    "2026-09",
+    "2026-10",
+    "2026-11",
+    "2026-12",
+  ]);
+
+  const analytics = computeDividendsAnalytics({
+    confirmedList: [
+      {
+        ticker: "PETR4",
+        assetClass: "acao_br",
+        paymentDate: "2026-05-20",
+        totalNetAmountBrl: 600,
+      },
+      {
+        ticker: "PETR4",
+        assetClass: "acao_br",
+        paymentDate: "2026-11-20",
+        totalNetAmountBrl: 400,
+      },
+      {
+        ticker: "HGLG11",
+        assetClass: "fii",
+        paymentDate: "2026-10-15",
+        totalNetAmountBrl: 500,
+      },
+      // Ativo já encerrado (quantity = 0) com provento histórico em 2025
+      {
+        ticker: "VALE3",
+        assetClass: "acao_br",
+        paymentDate: "2025-08-10",
+        totalNetAmountBrl: 300,
+      },
+    ],
+    custodyAssets: [
+      {
+        ticker: "PETR4",
+        assetClass: "acao_br",
+        currency: "BRL",
+        quantity: 200,
+        averagePrice: 35,
+        totalInvested: 7_000,
+      },
+      {
+        ticker: "HGLG11",
+        assetClass: "fii",
+        currency: "BRL",
+        quantity: 20,
+        averagePrice: 150,
+        totalInvested: 3_000,
+      },
+      // Cripto NÃO entra na base elegível de YoC de proventos
+      {
+        ticker: "BTC",
+        assetClass: "cripto",
+        currency: "USD",
+        quantity: 0.1,
+        averagePrice: 50_000,
+        totalInvested: 5_000,
+      },
+      // Posição zerada => investedBrl = null, yoc12m = null
+      {
+        ticker: "VALE3",
+        assetClass: "acao_br",
+        currency: "BRL",
+        quantity: 0,
+        averagePrice: 0,
+        totalInvested: 0,
+      },
+    ],
+    last12MonthKeys,
+    currentYear: "2026",
+    last12MonthsTotalBrl: 1_500,
+    usdBrlRate: 5.5,
+  });
+
+  // Base elegível = 7.000 (PETR4) + 3.000 (HGLG11) = 10.000 (exclui BTC!)
+  assert.equal(analytics.eligibleInvestedBrl, 10_000);
+  assert.equal(analytics.portfolioYoC12m, 15); // 1.500 / 10.000 = 15%
+
+  // Ranking 12m: PETR4 (1.000, 2x, YoC 14.29%) > HGLG11 (500, 1x, YoC 16.67%)
+  assert.equal(analytics.assetRanking["12m"].length, 2);
+  assert.equal(analytics.assetRanking["12m"][0]?.ticker, "PETR4");
+  assert.equal(analytics.assetRanking["12m"][0]?.paymentsCount, 2);
+  assert.equal(analytics.assetRanking["12m"][0]?.totalBrl, 1_000);
+  assert.equal(analytics.assetRanking["12m"][0]?.yoc12m, 14.29);
+
+  // Ranking Tudo: inclui VALE3 com posição zerada => yoc12m === null (nunca Infinity/NaN)
+  const valeAll = analytics.assetRanking.all.find((r) => r.ticker === "VALE3");
+  assert.ok(valeAll);
+  assert.equal(valeAll.investedBrl, null);
+  assert.equal(valeAll.yoc12m, null);
+
+  // Sem nenhum ativo em custódia => portfolioYoC12m === null
+  const emptyCustodyAnalytics = computeDividendsAnalytics({
+    confirmedList: [],
+    custodyAssets: [],
+    last12MonthKeys,
+    currentYear: "2026",
+    last12MonthsTotalBrl: 0,
+    usdBrlRate: null,
+  });
+  assert.equal(emptyCustodyAnalytics.eligibleInvestedBrl, 0);
+  assert.equal(emptyCustodyAnalytics.portfolioYoC12m, null);
+}
+
+console.log(
+  "OK: todos os testes de metas, rebalanceamento (centavos exatos) e Proventos v2 (YoC 12m + ranking) passaram!",
+);

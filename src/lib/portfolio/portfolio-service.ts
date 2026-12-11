@@ -4,6 +4,11 @@ import { calculateFixedIncomePosition } from "@/lib/market/fixed-income-calc";
 import { isMarketOpen, shouldRefreshQuote } from "@/lib/market/market-hours";
 import { classifyQuoteSymbol, FX_USDBRL_SYMBOL } from "@/lib/market/symbols";
 import {
+  type AllocationTargetsMap,
+  parseStoredAllocationTargets,
+  resolveMatchingPresetId,
+} from "@/lib/portfolio/allocation-targets";
+import {
   ASSET_CLASS_META,
   inferFixedIncomeType,
   PORTFOLIO_CLASS_ORDER,
@@ -14,6 +19,7 @@ import {
 } from "@/lib/portfolio/types";
 import { createClient } from "@/lib/supabase/server";
 import type {
+  AllocationPresetId,
   AssetClass,
   BcbSeriesCode,
   FixedIncomeAsset,
@@ -498,4 +504,43 @@ export async function getPortfolioSnapshot(userId: string): Promise<PortfolioSna
     totalAssetsCount: variableAssets.length + fixedPositions.length,
     groups,
   };
+}
+
+export interface UserAllocationSettings {
+  preset: AllocationPresetId | null;
+  targets: AllocationTargetsMap | null;
+}
+
+export async function getUserAllocationSettings(
+  userId: string,
+): Promise<UserAllocationSettings> {
+  const supabase = await createClient();
+  const { data, error } = await supabase
+    .from("user_settings")
+    .select("allocation_preset, allocation_targets")
+    .eq("user_id", userId)
+    .limit(1);
+
+  if (error || !data || data.length === 0) {
+    return { preset: null, targets: null };
+  }
+
+  const row = data[0];
+  const targets = parseStoredAllocationTargets(
+    row.allocation_targets as Record<string, number> | null | undefined,
+  );
+  if (!targets) {
+    return { preset: null, targets: null };
+  }
+
+  const rawPreset = row.allocation_preset;
+  const preset: AllocationPresetId =
+    rawPreset === "all_weather" ||
+    rawPreset === "renda_br" ||
+    rawPreset === "crescimento_global" ||
+    rawPreset === "custom"
+      ? rawPreset
+      : resolveMatchingPresetId(targets);
+
+  return { preset, targets };
 }

@@ -12,6 +12,7 @@ import {
   AddAssetDialog,
   type VariableTransactionPreset,
 } from "@/components/portfolio/add-asset-dialog";
+import { AllocationPlanView } from "@/components/portfolio/allocation-plan-view";
 import { AssetDetailDialog } from "@/components/portfolio/asset-detail-dialog";
 import { FixedIncomeActionsDialog } from "@/components/portfolio/fixed-income-actions-dialog";
 import { QuoteStatusInline } from "@/components/portfolio/quote-status-inline";
@@ -21,6 +22,7 @@ import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui-lastro/empty-state";
 import { Money, Percent } from "@/components/ui-lastro/money";
 import { formatBRL, formatQuantity } from "@/lib/format";
+import type { AllocationTargetsMap } from "@/lib/portfolio/allocation-targets";
 import type {
   FixedIncomePosition,
   PortfolioClassKey,
@@ -29,15 +31,24 @@ import type {
 } from "@/lib/portfolio/types";
 import { formatFixedIncomeRate } from "@/lib/portfolio/types";
 import { cn } from "@/lib/utils";
-import type { TransactionType } from "@/types/database";
+import type { AllocationPresetId, TransactionType } from "@/types/database";
+
+export type PortfolioSectionTab = "posicoes" | "metas";
 
 export function PortfolioView({
   snapshot,
   initialFilter = "all",
+  initialTab = "posicoes",
+  initialAllocationPreset = null,
+  initialAllocationTargets = null,
 }: {
   snapshot: PortfolioSnapshot;
   initialFilter?: "all" | PortfolioClassKey;
+  initialTab?: PortfolioSectionTab;
+  initialAllocationPreset?: AllocationPresetId | null;
+  initialAllocationTargets?: AllocationTargetsMap | null;
 }) {
+  const [activeTab, setActiveTab] = useState<PortfolioSectionTab>(initialTab);
   const [selectedFilter, setSelectedFilter] = useState<"all" | PortfolioClassKey>(
     initialFilter,
   );
@@ -98,6 +109,36 @@ export function PortfolioView({
     setVariablePreset(null);
     setAddDefaultTab(tab);
     setIsAddOpen(true);
+  }
+
+  function handleLaunchForClass(classKey: PortfolioClassKey) {
+    setDetailAssetId(null);
+    setSelectedFixedId(null);
+    setEditingFixedIncome(null);
+    if (classKey === "renda_fixa") {
+      setVariablePreset(null);
+      setAddDefaultTab("rf");
+    } else {
+      setAddDefaultTab("rv");
+      setVariablePreset({
+        assetClass: classKey,
+        type: "buy",
+      });
+    }
+    setIsAddOpen(true);
+  }
+
+  function handleSectionChange(nextTab: PortfolioSectionTab) {
+    setActiveTab(nextTab);
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      if (nextTab === "metas") {
+        url.searchParams.set("aba", "metas");
+      } else {
+        url.searchParams.delete("aba");
+      }
+      window.history.replaceState(null, "", `${url.pathname}${url.search}`);
+    }
   }
 
   function handleQuickTrade(asset: VariableAssetPosition, type: TransactionType) {
@@ -171,7 +212,47 @@ export function PortfolioView({
         </div>
       )}
 
-      {snapshot.totalAssetsCount === 0 ? (
+      {/* Seletor segmentado interno: Posições | Metas & Aporte */}
+      <div
+        role="tablist"
+        aria-label="Visualização da carteira"
+        className="grid w-full min-w-0 grid-cols-2 rounded-lg border bg-muted p-0.5 sm:inline-grid sm:w-auto sm:min-w-[280px]"
+      >
+        {(
+          [
+            { key: "posicoes", label: "Posições" },
+            { key: "metas", label: "Metas & Aporte" },
+          ] as const
+        ).map((tab) => {
+          const isSelected = activeTab === tab.key;
+          return (
+            <button
+              key={tab.key}
+              type="button"
+              role="tab"
+              aria-selected={isSelected}
+              onClick={() => handleSectionChange(tab.key)}
+              className={cn(
+                "h-8 min-w-0 truncate rounded-md px-3 text-xs font-medium transition-colors sm:text-sm",
+                isSelected
+                  ? "border border-border bg-card text-foreground"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {activeTab === "metas" ? (
+        <AllocationPlanView
+          snapshot={snapshot}
+          initialPreset={initialAllocationPreset}
+          initialTargets={initialAllocationTargets}
+          onLaunchClass={handleLaunchForClass}
+        />
+      ) : snapshot.totalAssetsCount === 0 ? (
         <Card>
           <EmptyState
             icon={Briefcase}
