@@ -5,7 +5,7 @@
 O Lastro utiliza o **PostgreSQL** gerenciado pelo **Supabase**. Toda a tipagem TypeScript das tabelas, colunas opcionais em `INSERT` e domínios está centralizada em [`src/types/database.ts`](../src/types/database.ts).
 
 > [!NOTE]
-> As migrações SQL (DDL de criação das tabelas, trigger e políticas RLS) não estão versionadas no repositório até o momento (`<!-- TODO: confirmar -->`). Toda a documentação abaixo reflete fielmente os tipos em `src/types/database.ts` e o uso efetivo nas Server Actions e Route Handlers.
+> O DDL oficial (tabelas, índices, trigger de preço médio, `updated_at`, `on_auth_user_created` e políticas RLS) está versionado em [`supabase/schema.sql`](../supabase/schema.sql) e é idempotente: pode ser reexecutado no SQL Editor do Supabase. Ele reflete os tipos em [`src/types/database.ts`](../src/types/database.ts) e o uso nas Server Actions e Route Handlers. Os domínios (enums) são `text` + `CHECK`, não tipos `ENUM` do Postgres.
 
 ---
 
@@ -150,7 +150,7 @@ Uma linha por usuário para preferências de interface e controle de cooldown de
 #### `variable_assets`
 Cadastro consolidado dos ativos de Renda Variável do usuário.
 - **Colunas:** `id`, `user_id`, `ticker`, `quote_symbol`, `name` (null), `asset_class`, `currency` (default no `Insert`), `quantity` (default), `average_price` (default), `notes` (null), `created_at`, `updated_at`.
-- **Restrição única:** há tratamento para código PostgreSQL `23505` (unicidade de `ticker` por usuário/classe) em `src/app/actions/portfolio.ts` e `src/app/actions/dividends.ts`. `<!-- TODO: confirmar -->` definição exata do índice único no DDL SQL.
+- **Restrição única:** `variable_assets_user_ticker_key` — `UNIQUE (user_id, ticker)` em [`supabase/schema.sql`](../supabase/schema.sql). A violação (`23505`) é tratada em `src/app/actions/portfolio.ts` e `src/app/actions/dividends.ts`.
 
 #### `transactions`
 Histórico de compras e vendas em Renda Variável vinculadas a `variable_assets`.
@@ -171,7 +171,7 @@ Proventos recebidos ou aguardando confirmação.
 Conforme explicitado em [`src/app/actions/portfolio.ts`](../src/app/actions/portfolio.ts#L197):
 - A aplicação **nunca** escreve `quantity` ou `average_price` diretamente na tabela `variable_assets`.
 - Ao inserir ou excluir um registro em `transactions`, um **trigger no PostgreSQL** recalcula cronologicamente a quantidade em custódia e o preço médio ponderado em `variable_assets`, além de impedir que exclusões ou vendas deixem o saldo negativo (tratado na action quando o erro contém `"insuficiente"`, `"maior"` ou `"negative"`).
-- `<!-- TODO: confirmar -->` Código SQL exato da função e do trigger no PostgreSQL (pois os arquivos `.sql` não estão versionados neste repositório).
+- Código SQL: função `recalculate_variable_asset` e trigger `transactions_recalculate` em [`supabase/schema.sql`](../supabase/schema.sql). Compras somam taxas ao custo e recalculam o preço médio; vendas parciais mantêm o preço médio; a liquidação total zera `quantity` e `average_price`; saldo negativo levanta erro `Saldo insuficiente…`.
 
 ---
 
@@ -208,4 +208,4 @@ O acesso aos dados segue dois modelos de autorização no código:
 2. **Caches globais (`quotes_cache`, `macro_rates_cache`):**
    - Leitura feita pelos usuários autenticados via `createClient()`.
    - Escrita (`upsert`) feita **exclusivamente no servidor** por meio de `createAdminClient()` (`SUPABASE_SERVICE_ROLE_KEY`), que ignora RLS.
-3. `<!-- TODO: confirmar -->` Políticas exatas (`CREATE POLICY ...`) definidas no painel do Supabase.
+3. As políticas (`CREATE POLICY ...`) estão em [`supabase/schema.sql`](../supabase/schema.sql): `SELECT` para `authenticated` nos caches e `auth.uid() = user_id` nas demais tabelas.

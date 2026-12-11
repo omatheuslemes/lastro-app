@@ -39,7 +39,7 @@ Este Código de Conduta aplica-se a todos os espaços do projeto e também quand
 Casos de comportamento abusivo, de assédio ou de outra forma inaceitável podem ser reportados aos mantenedores responsáveis através de:
 
 - GitHub: [@omatheuslemes](https://github.com/omatheuslemes)
-- E-mail: `<!-- TODO: confirmar -->`
+- E-mail: [omatheuslemes2@gmail.com](mailto:omatheuslemes2@gmail.com)
 
 Todas as denúncias serão analisadas e investigadas com prontidão, justiça e confidencialidade.
 

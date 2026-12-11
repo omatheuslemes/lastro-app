@@ -10,7 +10,7 @@ O Lastro foi projetado para rodar 100% em planos gratuitos da **Vercel** (Hobby)
 
 Antes ou logo após o primeiro deploy, acesse o painel do seu projeto no [Supabase](https://supabase.com):
 
-1. Confirme que o schema SQL, o trigger de preço médio e as políticas RLS estão aplicados (`<!-- TODO: confirmar -->`).
+1. Confirme que o schema SQL ([`../supabase/schema.sql`](../supabase/schema.sql)), o trigger de preço médio e as políticas RLS estão aplicados.
 2. Copie as credenciais em **Project Settings > API**:
    - `NEXT_PUBLIC_SUPABASE_URL`
    - `NEXT_PUBLIC_SUPABASE_ANON_KEY`

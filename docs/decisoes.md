@@ -25,7 +25,7 @@ Este documento registra as principais decisões técnicas tomadas no MVP do **La
 ## ADR-03 — Preço médio e quantidade calculados por trigger no PostgreSQL
 
 - **Contexto:** Lançar compras e vendas retroativas ou excluir lançamentos antigos exige recalcular toda a linha do tempo do ativo para manter o preço médio ponderado consistente e impedir saldo negativo.
-- **Decisão:** A aplicação (`src/app/actions/portfolio.ts`) apenas insere ou exclui linhas em `transactions` e **nunca** atualiza `quantity` ou `average_price` diretamente em `variable_assets`, delegando o recálculo cronológico e a guarda de saldo negativo a um trigger no PostgreSQL (`<!-- TODO: confirmar -->`).
+- **Decisão:** A aplicação (`src/app/actions/portfolio.ts`) apenas insere ou exclui linhas em `transactions` e **nunca** atualiza `quantity` ou `average_price` diretamente em `variable_assets`, delegando o recálculo cronológico e a guarda de saldo negativo a um trigger no PostgreSQL ([`../supabase/schema.sql`](../supabase/schema.sql)).
 - **Consequências:** Garantia transacional de consistência no banco, independentemente de concorrência na interface.
 
 ---

@@ -40,7 +40,7 @@ Guia rápido para diagnosticar problemas comuns em desenvolvimento local e em pr
 ## 4. Erro ao salvar ativos, transações ou configurações (RLS / Schema)
 - **Sintoma:** mensagens como *"Não foi possível registrar o ativo"* ou *"Não foi possível salvar a movimentação"* em um projeto Supabase recém-criado.
 - **Causa:** tabelas, trigger de preço médio ou políticas RLS ainda não aplicados no banco, ou `user_id` sem política de `INSERT`/`SELECT`/`UPDATE`/`DELETE` para `auth.uid()`.
-- **Solução:** revise [Banco de Dados e RLS](./banco-de-dados.md) e confirme no SQL Editor / Table Editor do Supabase se todas as 7 tabelas existem e têm RLS configurada (`<!-- TODO: confirmar -->`).
+- **Solução:** revise [Banco de Dados e RLS](./banco-de-dados.md) e confirme no SQL Editor / Table Editor do Supabase se todas as 7 tabelas existem e têm RLS configurada (Veja o script em [`../supabase/schema.sql`](../supabase/schema.sql).).
 
 ---
 

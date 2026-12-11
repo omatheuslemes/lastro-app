@@ -18,7 +18,6 @@ Bem-vindo à documentação técnica do **Lastro** — uma aplicação web e PWA
 | [Decisões de Arquitetura (ADRs)](./decisoes.md) | Justificativas técnicas para cache Postgres, Binance Vision + `gru1`, trigger cronológico, proventos híbridos e SVG puro. |
 | [Perguntas Frequentes (FAQ)](./faq.md) | Dúvidas sobre cálculo de Renda Fixa, janelas de pregão, proventos pendentes, conversão USD/BRL e privacidade. |
 | [Solução de Problemas](./solucao-de-problemas.md) | Diagnóstico rápido para rate limits, HTTP 429, BCB indisponível, PowerShell Execution Policy e configuração de Auth/RLS. |
-| [Orientações de Mídia (`assets`)](./assets/README.md) | Padrão de nomes e resoluções para capturas de tela e GIFs na pasta `./docs/assets/`. |
 
 ---
 

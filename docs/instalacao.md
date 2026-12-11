@@ -60,8 +60,7 @@ SUPABASE_SERVICE_ROLE_KEY=sua-chave-service-role-secreta
 ### 3. Configurar o Banco de Dados e Auth no Supabase
 
 1. **Schema SQL, Triggers e Políticas RLS:**
-   Aplique o schema completo do Lastro no SQL Editor do seu projeto Supabase (`quotes_cache`, `macro_rates_cache`, `user_settings`, `variable_assets`, `transactions`, `fixed_income_assets`, `dividends`, função/trigger de preço médio e políticas RLS).
-   <!-- TODO: confirmar — adicionar caminho/link para o arquivo SQL assim que as migrations do Supabase forem versionadas no repositório -->
+   Aplique o script oficial [`../supabase/schema.sql`](../supabase/schema.sql) no SQL Editor do seu projeto Supabase (cole o conteúdo e clique em **Run**; é idempotente e pode ser reexecutado). Ele cria `quotes_cache`, `macro_rates_cache`, `user_settings`, `variable_assets`, `transactions`, `fixed_income_assets`, `dividends`, a função/trigger de preço médio, o trigger `on_auth_user_created` e as políticas RLS.
    Consulte a especificação de tabelas e regras em [Banco de Dados e RLS](./banco-de-dados.md).
 
 2. **URL Configuration (Authentication > URL Configuration):**
@@ -95,5 +94,4 @@ Abra [http://localhost:3000](http://localhost:3000). Sem sessão ativa, você se
 
 ### Scripts Auxiliares em `scripts/`
 
-- `node scripts/generate-icons.mjs` — regenera os ícones PWA PNG (`icon-192.png`, `icon-512.png`, `icon-maskable-512.png` e `apple-touch-icon.png`) em `public/icons/` sem dependências externas.
 - `scripts/test-market-calc.ts` — suíte de asserções (`node:assert/strict`) para normalização de símbolos, janelas de pregão (`shouldRefreshQuote`) e cálculo de Renda Fixa (`calculateFixedIncome`). *(Para executar diretamente em TypeScript, utilize um runner compatível ou Node 22+ com suporte a stripping de tipos se aplicável — `<!-- TODO: confirmar -->` comando oficial de execução no ambiente local).*

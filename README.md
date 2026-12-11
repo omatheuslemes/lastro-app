@@ -11,21 +11,6 @@ Aplicação web e PWA *mobile-first* para acompanhamento pessoal de carteira de 
 
 ---
 
-## Demonstração
-
-> [!NOTE]
-> Adicione as capturas de tela e o GIF de fluxo na pasta [`./docs/assets/`](./docs/assets/README.md) seguindo as orientações de resolução e nomenclatura.
-
-| Visão Geral (Desktop) | Carteira (Mobile) |
-| :---: | :---: |
-| ![Visão Geral Desktop](./docs/assets/visao-geral-desktop.png) | ![Carteira Mobile](./docs/assets/carteira-mobile.png) |
-
-| Proventos (Mobile) | Fluxo Completo |
-| :---: | :---: |
-| ![Proventos Mobile](./docs/assets/proventos-mobile.png) | ![Demonstração do fluxo](./docs/assets/demo-fluxo.gif) |
-
----
-
 ## Funcionalidades principais
 
 - **Visão Geral consolidada:** patrimônio total em BRL, capital investido, resultado acumulado, variação diária, barra segmentada de alocação por classe e maiores posições.
@@ -55,7 +40,7 @@ Aplicação web e PWA *mobile-first* para acompanhamento pessoal de carteira de 
 ## Pré-requisitos
 
 - **Node.js 22+** e `npm`
-- Conta gratuita no [Supabase](https://supabase.com) com um projeto criado e o schema do Lastro aplicado (`<!-- TODO: confirmar -->` — os scripts SQL de criação de tabelas, trigger e RLS ainda não estão versionados neste repositório)
+- Conta gratuita no [Supabase](https://supabase.com) com um projeto criado e o schema do Lastro aplicado (execute [`./supabase/schema.sql`](./supabase/schema.sql) no SQL Editor — tabelas, trigger de preço médio e RLS)
 - Conta gratuita na [Vercel](https://vercel.com) *(opcional, apenas para publicação em produção)*
 
 ---
@@ -129,12 +114,19 @@ Aplicação web e PWA *mobile-first* para acompanhamento pessoal de carteira de 
 lastro-app/
 ├── .github/                  # Templates de Issues e Pull Requests
 ├── docs/                     # Documentação técnica e guias (com diagramas Mermaid)
-│   └── assets/               # Capturas de tela e GIFs de demonstração
 ├── public/
-│   └── icons/                # Ícones PWA (SVG, PNG 192/512, maskable e apple-touch-icon)
+│   └── icons/                # Ícones PWA
+│       ├── apple-touch-icon.png
+│       ├── favicon-32.png
+│       ├── icon-192.png
+│       ├── icon-512.png
+│       ├── icon-maskable-192.png
+│       ├── icon-maskable-512.png
+│       └── icon.svg
 ├── scripts/
-│   ├── generate-icons.mjs    # Gerador sem dependências dos ícones PNG do PWA
 │   └── test-market-calc.ts   # Testes de símbolos, janelas de pregão e Renda Fixa
+├── supabase/
+│   └── schema.sql            # Schema oficial: tabelas, trigger de preço médio, triggers e RLS
 ├── src/
 │   ├── app/
 │   │   ├── (app)/            # Rotas autenticadas: /, /carteira, /proventos, /configuracoes
@@ -224,5 +216,6 @@ Distribuído sob a licença **MIT**. Consulte o arquivo [`LICENSE`](./LICENSE) p
 Desenvolvido por **Matheus Lemes** ([@omatheuslemes](https://github.com/omatheuslemes)).
 
 - GitHub: [github.com/omatheuslemes](https://github.com/omatheuslemes)
-- E-mail: `<!-- TODO: confirmar -->`
-- LinkedIn: `<!-- TODO: confirmar -->`
+- E-mail: [omatheuslemes2@gmail.com](mailto:omatheuslemes2@gmail.com)
+- LinkedIn: [linkedin.com/in/omatheuslemes](https://www.linkedin.com/in/omatheuslemes)
+- Portfólio: [omatheuslemes.vercel.app](https://omatheuslemes.vercel.app)
