@@ -46,7 +46,7 @@ export function OverviewView({
     snapshot.totalPatrimonyBrl === 0 && snapshot.totalAssetsCount === 0;
 
   return (
-    <div className="space-y-6">
+    <div className="w-full min-w-0 max-w-full space-y-6">
       {/* Cabeçalho */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0">
@@ -227,11 +227,11 @@ export function OverviewView({
           </section>
 
           {/* Alocação + Maiores Posições */}
-          <div className="grid gap-6 lg:grid-cols-5">
-            <div className="lg:col-span-3">
+          <div className="grid w-full min-w-0 max-w-full grid-cols-1 gap-6 lg:grid-cols-2">
+            <div className="min-w-0">
               <AllocationCard groups={snapshot.groups} />
             </div>
-            <div className="lg:col-span-2">
+            <div className="min-w-0">
               <TopPositionsCard snapshot={snapshot} />
             </div>
           </div>

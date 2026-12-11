@@ -23,17 +23,17 @@ export function AllocationCard({ groups }: { groups: PortfolioGroup[] }) {
   );
 
   return (
-    <Card className="gap-4 p-4 md:p-5">
-      <div className="flex items-baseline justify-between gap-2">
-        <div>
-          <h2 className="text-sm font-semibold tracking-tight">
+    <Card className="w-full min-w-0 max-w-full gap-4 overflow-hidden p-4 md:p-5">
+      <div className="flex min-w-0 items-baseline justify-between gap-2">
+        <div className="min-w-0">
+          <h2 className="truncate text-sm font-semibold tracking-tight">
             Alocação por Classe
           </h2>
           <p className="mt-0.5 text-xs text-muted-foreground">
             Toque em uma classe para filtrar na carteira
           </p>
         </div>
-        <span className="text-xs text-muted-foreground font-numeric">
+        <span className="shrink-0 text-xs text-muted-foreground font-numeric">
           {sortedGroups.length}{" "}
           {sortedGroups.length === 1 ? "classe" : "classes"}
         </span>
@@ -43,10 +43,10 @@ export function AllocationCard({ groups }: { groups: PortfolioGroup[] }) {
       <div
         role="img"
         aria-label="Distribuição percentual por classe de ativo"
-        className="flex h-2.5 w-full gap-px overflow-hidden rounded-sm bg-muted"
+        className="flex h-2.5 w-full max-w-full gap-px overflow-hidden rounded-sm bg-muted"
       >
         {sortedGroups.map((group) => {
-          const width = Math.max(0, group.allocationPercent);
+          const width = Math.min(100, Math.max(0, group.allocationPercent));
           if (width <= 0) return null;
           return (
             <div
@@ -54,7 +54,7 @@ export function AllocationCard({ groups }: { groups: PortfolioGroup[] }) {
               style={{ width: `${width}%` }}
               title={`${group.label}: ${group.allocationPercent.toFixed(1)}%`}
               className={cn(
-                "h-full transition-all",
+                "h-full min-w-0 transition-all",
                 CLASS_BAR_COLORS[group.assetClass],
               )}
             />
@@ -63,15 +63,15 @@ export function AllocationCard({ groups }: { groups: PortfolioGroup[] }) {
       </div>
 
       {/* Lista alinhada */}
-      <div className="divide-y rounded-lg border">
+      <div className="w-full min-w-0 max-w-full divide-y overflow-hidden rounded-lg border">
         {sortedGroups.map((group) => (
           <Link
             key={group.assetClass}
             href={`/carteira?classe=${group.assetClass}`}
             prefetch={true}
-            className="flex items-center justify-between gap-3 px-3 py-2.5 text-xs transition-colors hover:bg-muted/40"
+            className="flex w-full min-w-0 items-center justify-between gap-2 px-3 py-2.5 text-xs transition-colors hover:bg-muted/40 sm:gap-3"
           >
-            <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex min-w-0 flex-1 items-center gap-2">
               <span
                 aria-hidden="true"
                 className={cn(
@@ -87,14 +87,14 @@ export function AllocationCard({ groups }: { groups: PortfolioGroup[] }) {
               </span>
             </div>
 
-            <div className="flex shrink-0 items-center gap-2.5">
+            <div className="flex shrink-0 items-center gap-2 text-right sm:gap-2.5">
               <span className="font-medium text-foreground">
                 <Money value={group.totalValueBrl} />
               </span>
-              <span className="w-14 text-right text-muted-foreground font-numeric">
+              <span className="w-12 text-right text-muted-foreground font-numeric sm:w-14">
                 <Percent value={group.allocationPercent} />
               </span>
-              <ChevronRight className="size-3.5 text-muted-foreground" />
+              <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
             </div>
           </Link>
         ))}

@@ -72,10 +72,10 @@ export function TopPositionsCard({
   const top5 = rows.sort((a, b) => b.valueBrl - a.valueBrl).slice(0, 5);
 
   return (
-    <Card className="gap-4 p-4 md:p-5">
-      <div className="flex items-baseline justify-between gap-2">
-        <div>
-          <h2 className="text-sm font-semibold tracking-tight">
+    <Card className="w-full min-w-0 max-w-full gap-4 overflow-hidden p-4 md:p-5">
+      <div className="flex min-w-0 items-baseline justify-between gap-2">
+        <div className="min-w-0">
+          <h2 className="truncate text-sm font-semibold tracking-tight">
             Maiores Posições
           </h2>
           <p className="mt-0.5 text-xs text-muted-foreground">
@@ -86,23 +86,23 @@ export function TopPositionsCard({
         <Link
           href="/carteira"
           prefetch={true}
-          className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+          className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
         >
           Ver carteira completa
           <ArrowRight className="size-3.5" />
         </Link>
       </div>
 
-      <div className="divide-y rounded-lg border">
+      <div className="w-full min-w-0 max-w-full divide-y overflow-hidden rounded-lg border">
         {top5.map((row) => (
           <Link
             key={row.id}
             href={row.href}
             prefetch={true}
-            className="flex items-center justify-between gap-3 px-3 py-2.5 text-xs transition-colors hover:bg-muted/40"
+            className="flex w-full min-w-0 items-center justify-between gap-2.5 px-3 py-2.5 text-xs transition-colors hover:bg-muted/40 sm:gap-3"
           >
             <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5">
+              <div className="flex min-w-0 items-center gap-1.5">
                 <span className="truncate font-semibold text-foreground">
                   {row.title}
                 </span>

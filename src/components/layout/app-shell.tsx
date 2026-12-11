@@ -10,9 +10,9 @@ export function AppShell({ email, children }: { email: string; children: ReactNo
     <NavigationFeedbackProvider>
       <div className="min-h-dvh overflow-x-clip">
         <Sidebar email={email} />
-        <div className="md:pl-60">
+        <div className="min-w-0 md:pl-60">
           <MobileHeader />
-          <main className="mx-auto w-full max-w-5xl px-4 pb-[calc(6rem+env(safe-area-inset-bottom))] pt-5 md:px-8 md:pb-12 md:pt-8">
+          <main className="mx-auto w-full min-w-0 max-w-5xl px-4 pb-[calc(6.75rem+env(safe-area-inset-bottom))] pt-5 md:px-8 md:pb-8 md:pt-8">
             {children}
           </main>
         </div>

@@ -167,7 +167,7 @@ export function PendingDividendsQueue({ items }: { items: DividendItem[] }) {
         </div>
       </div>
 
-      <div className="divide-y rounded-lg border">
+      <div className="w-full min-w-0 max-w-full divide-y overflow-hidden rounded-lg border">
         {items.map((item) => {
           const isBusy = busyId === item.id;
           const isEditing = editingId === item.id;

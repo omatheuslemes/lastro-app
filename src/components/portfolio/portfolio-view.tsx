@@ -126,7 +126,7 @@ export function PortfolioView({
   }
 
   return (
-    <div className="space-y-6">
+    <div className="w-full min-w-0 max-w-full space-y-6">
       {/* Cabeçalho da página */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0">
@@ -287,16 +287,16 @@ export function PortfolioView({
           )}
 
           {/* Lista agrupada por classe */}
-          <div className="space-y-6">
+          <div className="min-w-0 space-y-6">
             {visibleGroups.map((group) => (
-              <section key={group.assetClass} className="space-y-2.5">
+              <section key={group.assetClass} className="min-w-0 space-y-2.5">
                 {/* Cabeçalho do grupo */}
-                <div className="flex items-baseline justify-between gap-3 px-0.5">
+                <div className="flex min-w-0 items-baseline justify-between gap-3 px-0.5">
                   <div className="flex min-w-0 items-baseline gap-2">
-                    <h2 className="text-sm font-semibold tracking-tight">
+                    <h2 className="truncate text-sm font-semibold tracking-tight">
                       {group.label}
                     </h2>
-                    <span className="text-xs text-muted-foreground font-numeric">
+                    <span className="shrink-0 text-xs text-muted-foreground font-numeric">
                       {group.items.length}{" "}
                       {group.items.length === 1 ? "posição" : "posições"}
                     </span>
