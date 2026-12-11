@@ -1,0 +1,750 @@
+"use server";
+
+import { revalidatePath } from "next/cache";
+
+import { syncMacroRates } from "@/lib/market/macro-service";
+import { lookupQuote, refreshQuotes } from "@/lib/market/quote-service";
+import { FX_USDBRL_SYMBOL, normalizeAssetSymbol } from "@/lib/market/symbols";
+import { getTodayIsoSaoPaulo } from "@/lib/portfolio/types";
+import { createClient } from "@/lib/supabase/server";
+import type {
+  AssetClass,
+  FixedIncomeIndexer,
+  FixedIncomeType,
+  Transaction,
+  TransactionType,
+} from "@/types/database";
+
+export interface ActionResult<T = undefined> {
+  ok: boolean;
+  data?: T;
+  error?: string;
+  warning?: string;
+}
+
+const VALID_ASSET_CLASSES = new Set<AssetClass>([
+  "acao_br",
+  "fii",
+  "etf_br",
+  "bdr",
+  "stock_us",
+  "etf_us",
+  "cripto",
+]);
+
+const VALID_TX_TYPES = new Set<TransactionType>(["buy", "sell"]);
+const VALID_INDEXERS = new Set<FixedIncomeIndexer>(["cdi", "ipca", "prefixado", "selic"]);
+const VALID_FI_TYPES = new Set<FixedIncomeType>([
+  "cdb",
+  "lci",
+  "lca",
+  "tesouro_selic",
+  "tesouro_ipca",
+  "tesouro_prefixado",
+  "debenture",
+  "outro",
+]);
+
+const SELL_QUANTITY_EPSILON = 1e-8;
+const QUOTE_FRESH_WINDOW_MS = 30_000;
+
+function isPositiveFinite(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
+function isNonNegativeFinite(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+function normalizeIsoDateOnly(raw: string | null | undefined): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const match = trimmed.match(/^(\d{4}-\d{2}-\d{2})/);
+  return match ? match[1] : null;
+}
+
+function resolveTradedAtTimestamp(executedAt: string | null | undefined): string {
+  const todaySp = getTodayIsoSaoPaulo();
+  const dateOnly = normalizeIsoDateOnly(executedAt);
+  if (!dateOnly || dateOnly === todaySp) {
+    return new Date().toISOString();
+  }
+  return `${dateOnly}T12:00:00.000Z`;
+}
+
+function inferFixedIncomeType(name: string, indexer: FixedIncomeIndexer): FixedIncomeType {
+  const upper = name.toUpperCase();
+  if (upper.includes("TESOURO")) {
+    if (upper.includes("SELIC") || indexer === "selic") return "tesouro_selic";
+    if (upper.includes("IPCA") || indexer === "ipca") return "tesouro_ipca";
+    return "tesouro_prefixado";
+  }
+  if (upper.includes("LCI")) return "lci";
+  if (upper.includes("LCA")) return "lca";
+  if (upper.includes("DEBÊNTURE") || upper.includes("DEBENTURE")) return "debenture";
+  if (upper.includes("CDB")) return "cdb";
+  return indexer === "cdi" ? "cdb" : "outro";
+}
+
+function revalidatePortfolioPages() {
+  revalidatePath("/carteira");
+  revalidatePath("/");
+}
+
+// ---------------------------------------------------------------------------
+// Renda Variável
+// ---------------------------------------------------------------------------
+
+export interface RecordVariableTransactionInput {
+  assetClass: AssetClass;
+  ticker: string;
+  name?: string | null;
+  type: TransactionType;
+  quantity: number;
+  unitPrice: number;
+  fees?: number;
+  executedAt?: string | null;
+  notes?: string | null;
+}
+
+export async function recordVariableTransaction(
+  input: RecordVariableTransactionInput,
+): Promise<ActionResult<{ assetId: string; transactionId: string }>> {
+  try {
+    if (!VALID_ASSET_CLASSES.has(input.assetClass)) {
+      return { ok: false, error: "Classe de ativo inválida." };
+    }
+    if (!VALID_TX_TYPES.has(input.type)) {
+      return { ok: false, error: "Tipo de movimentação inválido." };
+    }
+    if (!isPositiveFinite(input.quantity)) {
+      return { ok: false, error: "Informe uma quantidade maior que zero." };
+    }
+    if (!isPositiveFinite(input.unitPrice)) {
+      return { ok: false, error: "Informe um preço unitário maior que zero." };
+    }
+
+    const fees = input.fees ?? 0;
+    if (!isNonNegativeFinite(fees)) {
+      return { ok: false, error: "As taxas não podem ser negativas." };
+    }
+
+    let normalized: ReturnType<typeof normalizeAssetSymbol>;
+    try {
+      normalized = normalizeAssetSymbol(input.ticker, input.assetClass);
+    } catch (e) {
+      return {
+        ok: false,
+        error: e instanceof Error ? e.message : "Informe um código de ativo válido.",
+      };
+    }
+
+    const supabase = await createClient();
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
+
+    if (authError || !user) {
+      return { ok: false, error: "Sessão expirada. Faça login novamente." };
+    }
+
+    const { ticker, quoteSymbol, currency } = normalized;
+    const trimmedName = input.name?.trim() ? input.name.trim() : null;
+    const trimmedNotes = input.notes?.trim() ? input.notes.trim() : null;
+    const tradedAt = resolveTradedAtTimestamp(input.executedAt);
+
+    const { data: existingAsset, error: findError } = await supabase
+      .from("variable_assets")
+      .select("id, name, quantity")
+      .eq("user_id", user.id)
+      .eq("ticker", ticker)
+      .eq("asset_class", input.assetClass)
+      .maybeSingle();
+
+    if (findError) {
+      return { ok: false, error: "Não foi possível consultar o ativo na carteira." };
+    }
+
+    let assetId: string;
+    let effectiveQuantity = input.quantity;
+    let currentAssetName = existingAsset?.name ?? null;
+
+    if (input.type === "sell") {
+      const heldQuantity = Number(existingAsset?.quantity ?? 0);
+      if (!existingAsset || heldQuantity <= 0) {
+        return { ok: false, error: "Quantidade de venda maior que a posição em custódia." };
+      }
+      if (input.quantity > heldQuantity + SELL_QUANTITY_EPSILON) {
+        return { ok: false, error: "Quantidade de venda maior que a posição em custódia." };
+      }
+      if (input.quantity > heldQuantity) {
+        effectiveQuantity = heldQuantity;
+      }
+      assetId = existingAsset.id;
+    } else if (existingAsset) {
+      assetId = existingAsset.id;
+      if (!existingAsset.name && trimmedName) {
+        await supabase
+          .from("variable_assets")
+          .update({ name: trimmedName })
+          .eq("id", existingAsset.id)
+          .eq("user_id", user.id);
+        currentAssetName = trimmedName;
+      }
+    } else {
+      // Nunca escrevemos quantity/average_price manualmente: o trigger do Postgres calcula.
+      const { data: insertedAsset, error: insertAssetError } = await supabase
+        .from("variable_assets")
+        .insert({
+          user_id: user.id,
+          ticker,
+          quote_symbol: quoteSymbol,
+          name: trimmedName,
+          asset_class: input.assetClass,
+          currency,
+        })
+        .select("id, name")
+        .single();
+
+      if (insertAssetError || !insertedAsset) {
+        if (insertAssetError?.code === "23505") {
+          const { data: retryAsset } = await supabase
+            .from("variable_assets")
+            .select("id, name")
+            .eq("user_id", user.id)
+            .eq("ticker", ticker)
+            .eq("asset_class", input.assetClass)
+            .maybeSingle();
+
+          if (retryAsset) {
+            assetId = retryAsset.id;
+            currentAssetName = retryAsset.name;
+          } else {
+            return {
+              ok: false,
+              error: `O ticker ${ticker} já está cadastrado em outra classe na sua carteira.`,
+            };
+          }
+        } else {
+          return { ok: false, error: "Não foi possível registrar o ativo na carteira." };
+        }
+      } else {
+        assetId = insertedAsset.id;
+        currentAssetName = insertedAsset.name;
+      }
+    }
+
+    const { data: txRow, error: txError } = await supabase
+      .from("transactions")
+      .insert({
+        user_id: user.id,
+        asset_id: assetId,
+        type: input.type,
+        quantity: effectiveQuantity,
+        price: input.unitPrice,
+        fees,
+        traded_at: tradedAt,
+        notes: trimmedNotes,
+      })
+      .select("id")
+      .single();
+
+    if (txError || !txRow) {
+      const msg = txError?.message?.toLowerCase() ?? "";
+      if (msg.includes("insuficiente") || msg.includes("maior") || msg.includes("negative")) {
+        return { ok: false, error: "Quantidade de venda maior que a posição em custódia." };
+      }
+      return { ok: false, error: "Não foi possível salvar a movimentação." };
+    }
+
+    // Atualiza cotação se não acabou de ser buscada nos últimos 30s (e garante câmbio para USD).
+    try {
+      const { data: cachedQuote } = await supabase
+        .from("quotes_cache")
+        .select("updated_at")
+        .eq("symbol", quoteSymbol)
+        .maybeSingle();
+
+      const updatedMs = cachedQuote?.updated_at ? Date.parse(cachedQuote.updated_at) : Number.NaN;
+      const isRecentlyUpdated =
+        Number.isFinite(updatedMs) && Date.now() - updatedMs < QUOTE_FRESH_WINDOW_MS;
+
+      if (!isRecentlyUpdated) {
+        const lookedUp = await lookupQuote({
+          ticker,
+          assetClass: input.assetClass,
+          force: true,
+        });
+
+        if (!currentAssetName && lookedUp.name) {
+          await supabase
+            .from("variable_assets")
+            .update({ name: lookedUp.name })
+            .eq("id", assetId)
+            .eq("user_id", user.id);
+        }
+      }
+
+      if (currency === "USD") {
+        await refreshQuotes({ symbols: [FX_USDBRL_SYMBOL], force: false });
+      }
+    } catch {
+      // Falha externa de cotação não deve invalidar o lançamento já persistido.
+    }
+
+    revalidatePortfolioPages();
+    return { ok: true, data: { assetId, transactionId: txRow.id } };
+  } catch {
+    return { ok: false, error: "Erro inesperado ao registrar movimentação." };
+  }
+}
+
+export async function deleteVariableTransaction(
+  transactionId: string,
+): Promise<ActionResult> {
+  try {
+    if (!transactionId || !transactionId.trim()) {
+      return { ok: false, error: "Identificador de lançamento inválido." };
+    }
+
+    const supabase = await createClient();
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
+
+    if (authError || !user) {
+      return { ok: false, error: "Sessão expirada. Faça login novamente." };
+    }
+
+    const { data: existingTx } = await supabase
+      .from("transactions")
+      .select("id, asset_id")
+      .eq("id", transactionId)
+      .eq("user_id", user.id)
+      .maybeSingle();
+
+    if (!existingTx) {
+      return { ok: false, error: "Lançamento não encontrado." };
+    }
+
+    const { error: deleteError } = await supabase
+      .from("transactions")
+      .delete()
+      .eq("id", transactionId)
+      .eq("user_id", user.id);
+
+    if (deleteError) {
+      return {
+        ok: false,
+        error: "Não foi possível excluir este lançamento (verifique se o saldo ficaria negativo).",
+      };
+    }
+
+    const { count } = await supabase
+      .from("transactions")
+      .select("id", { count: "exact", head: true })
+      .eq("asset_id", existingTx.asset_id)
+      .eq("user_id", user.id);
+
+    if (count === 0) {
+      // Remove o ativo órfão se não restar nenhuma transação (ignora se houver proventos ligados).
+      await supabase
+        .from("variable_assets")
+        .delete()
+        .eq("id", existingTx.asset_id)
+        .eq("user_id", user.id);
+    }
+
+    revalidatePortfolioPages();
+    return { ok: true };
+  } catch {
+    return { ok: false, error: "Erro inesperado ao excluir o lançamento." };
+  }
+}
+
+export async function getAssetTransactions(
+  assetId: string,
+): Promise<ActionResult<Transaction[]>> {
+  try {
+    if (!assetId || !assetId.trim()) {
+      return { ok: false, error: "Ativo inválido." };
+    }
+
+    const supabase = await createClient();
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
+
+    if (authError || !user) {
+      return { ok: false, error: "Sessão expirada. Faça login novamente." };
+    }
+
+    const { data, error } = await supabase
+      .from("transactions")
+      .select("*")
+      .eq("asset_id", assetId)
+      .eq("user_id", user.id)
+      .order("traded_at", { ascending: false })
+      .order("created_at", { ascending: false });
+
+    if (error) {
+      return { ok: false, error: "Não foi possível carregar o histórico de lançamentos." };
+    }
+
+    return { ok: true, data: (data ?? []) as Transaction[] };
+  } catch {
+    return { ok: false, error: "Erro ao buscar lançamentos do ativo." };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Renda Fixa
+// ---------------------------------------------------------------------------
+
+export interface FixedIncomeInput {
+  name: string;
+  issuer?: string | null;
+  type?: FixedIncomeType;
+  indexer: FixedIncomeIndexer;
+  rate: number;
+  investedAmount: number;
+  appliedAt: string;
+  maturityAt?: string | null;
+  notes?: string | null;
+}
+
+function validateFixedIncomeInput(input: FixedIncomeInput): {
+  error?: string;
+  name: string;
+  issuer: string | null;
+  type: FixedIncomeType;
+  indexer: FixedIncomeIndexer;
+  rate: number;
+  investedAmount: number;
+  appliedAt: string;
+  maturityDate: string | null;
+  notes: string | null;
+} {
+  const name = input.name?.trim() ?? "";
+  if (!name) {
+    return {
+      error: "Informe o nome do título de Renda Fixa.",
+      name: "",
+      issuer: null,
+      type: "cdb",
+      indexer: "cdi",
+      rate: 0,
+      investedAmount: 0,
+      appliedAt: "",
+      maturityDate: null,
+      notes: null,
+    };
+  }
+
+  if (!VALID_INDEXERS.has(input.indexer)) {
+    return {
+      error: "Indexador inválido.",
+      name,
+      issuer: null,
+      type: "cdb",
+      indexer: "cdi",
+      rate: 0,
+      investedAmount: 0,
+      appliedAt: "",
+      maturityDate: null,
+      notes: null,
+    };
+  }
+
+  if (!isPositiveFinite(input.investedAmount)) {
+    return {
+      error: "Informe um valor aplicado maior que zero.",
+      name,
+      issuer: null,
+      type: "cdb",
+      indexer: input.indexer,
+      rate: 0,
+      investedAmount: 0,
+      appliedAt: "",
+      maturityDate: null,
+      notes: null,
+    };
+  }
+
+  if (!isNonNegativeFinite(input.rate) || (input.indexer !== "ipca" && input.rate <= 0)) {
+    return {
+      error: "Informe uma taxa válida para o título.",
+      name,
+      issuer: null,
+      type: "cdb",
+      indexer: input.indexer,
+      rate: 0,
+      investedAmount: 0,
+      appliedAt: "",
+      maturityDate: null,
+      notes: null,
+    };
+  }
+
+  const appliedAt = normalizeIsoDateOnly(input.appliedAt);
+  if (!appliedAt) {
+    return {
+      error: "Informe uma data de aplicação válida.",
+      name,
+      issuer: null,
+      type: "cdb",
+      indexer: input.indexer,
+      rate: 0,
+      investedAmount: 0,
+      appliedAt: "",
+      maturityDate: null,
+      notes: null,
+    };
+  }
+
+  const maturityDate = normalizeIsoDateOnly(input.maturityAt);
+  if (input.maturityAt && input.maturityAt.trim() && !maturityDate) {
+    return {
+      error: "Data de vencimento inválida.",
+      name,
+      issuer: null,
+      type: "cdb",
+      indexer: input.indexer,
+      rate: 0,
+      investedAmount: 0,
+      appliedAt,
+      maturityDate: null,
+      notes: null,
+    };
+  }
+
+  if (maturityDate && maturityDate < appliedAt) {
+    return {
+      error: "O vencimento deve ser igual ou posterior à data da aplicação.",
+      name,
+      issuer: null,
+      type: "cdb",
+      indexer: input.indexer,
+      rate: 0,
+      investedAmount: 0,
+      appliedAt,
+      maturityDate,
+      notes: null,
+    };
+  }
+
+  const resolvedType =
+    input.type && VALID_FI_TYPES.has(input.type)
+      ? input.type
+      : inferFixedIncomeType(name, input.indexer);
+
+  return {
+    name,
+    issuer: input.issuer?.trim() ? input.issuer.trim() : null,
+    type: resolvedType,
+    indexer: input.indexer,
+    rate: input.rate,
+    investedAmount: input.investedAmount,
+    appliedAt,
+    maturityDate,
+    notes: input.notes?.trim() ? input.notes.trim() : null,
+  };
+}
+
+async function safeSyncMacro(appliedAt: string): Promise<string | undefined> {
+  try {
+    const syncRes = await syncMacroRates({ force: false, startDate: appliedAt });
+    if (syncRes.stale || syncRes.error) {
+      return "Título salvo! As taxas do Banco Central estão temporariamente indisponíveis e serão atualizadas depois.";
+    }
+  } catch {
+    return "Título salvo! Não foi possível consultar as taxas do Banco Central no momento.";
+  }
+  return undefined;
+}
+
+export async function createFixedIncomeAsset(
+  input: FixedIncomeInput,
+): Promise<ActionResult<{ id: string }>> {
+  try {
+    const parsed = validateFixedIncomeInput(input);
+    if (parsed.error) {
+      return { ok: false, error: parsed.error };
+    }
+
+    const supabase = await createClient();
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
+
+    if (authError || !user) {
+      return { ok: false, error: "Sessão expirada. Faça login novamente." };
+    }
+
+    const { data: inserted, error: insertError } = await supabase
+      .from("fixed_income_assets")
+      .insert({
+        user_id: user.id,
+        name: parsed.name,
+        issuer: parsed.issuer,
+        type: parsed.type,
+        indexer: parsed.indexer,
+        rate: parsed.rate,
+        invested_amount: parsed.investedAmount,
+        applied_at: parsed.appliedAt,
+        maturity_date: parsed.maturityDate,
+        notes: parsed.notes,
+      })
+      .select("id")
+      .single();
+
+    if (insertError || !inserted) {
+      return { ok: false, error: "Não foi possível salvar o título de Renda Fixa." };
+    }
+
+    const warning = await safeSyncMacro(parsed.appliedAt);
+    revalidatePortfolioPages();
+    return { ok: true, data: { id: inserted.id }, ...(warning ? { warning } : {}) };
+  } catch {
+    return { ok: false, error: "Erro inesperado ao cadastrar Renda Fixa." };
+  }
+}
+
+export async function updateFixedIncomeAsset(
+  id: string,
+  input: FixedIncomeInput,
+): Promise<ActionResult> {
+  try {
+    if (!id || !id.trim()) {
+      return { ok: false, error: "Título inválido." };
+    }
+
+    const parsed = validateFixedIncomeInput(input);
+    if (parsed.error) {
+      return { ok: false, error: parsed.error };
+    }
+
+    const supabase = await createClient();
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
+
+    if (authError || !user) {
+      return { ok: false, error: "Sessão expirada. Faça login novamente." };
+    }
+
+    const { error: updateError } = await supabase
+      .from("fixed_income_assets")
+      .update({
+        name: parsed.name,
+        issuer: parsed.issuer,
+        type: parsed.type,
+        indexer: parsed.indexer,
+        rate: parsed.rate,
+        invested_amount: parsed.investedAmount,
+        applied_at: parsed.appliedAt,
+        maturity_date: parsed.maturityDate,
+        notes: parsed.notes,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", id)
+      .eq("user_id", user.id);
+
+    if (updateError) {
+      return { ok: false, error: "Não foi possível atualizar o título de Renda Fixa." };
+    }
+
+    const warning = await safeSyncMacro(parsed.appliedAt);
+    revalidatePortfolioPages();
+    return { ok: true, ...(warning ? { warning } : {}) };
+  } catch {
+    return { ok: false, error: "Erro inesperado ao atualizar Renda Fixa." };
+  }
+}
+
+export async function redeemFixedIncomeAsset(
+  id: string,
+  input: { redeemedAmount: number; redeemedAt: string },
+): Promise<ActionResult> {
+  try {
+    if (!id || !id.trim()) {
+      return { ok: false, error: "Título inválido." };
+    }
+    if (!isPositiveFinite(input.redeemedAmount)) {
+      return { ok: false, error: "Informe um valor de resgate maior que zero." };
+    }
+    const redeemedAt = normalizeIsoDateOnly(input.redeemedAt);
+    if (!redeemedAt) {
+      return { ok: false, error: "Informe uma data de resgate válida." };
+    }
+
+    const supabase = await createClient();
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
+
+    if (authError || !user) {
+      return { ok: false, error: "Sessão expirada. Faça login novamente." };
+    }
+
+    const { error: updateError } = await supabase
+      .from("fixed_income_assets")
+      .update({
+        status: "redeemed",
+        redeemed_amount: input.redeemedAmount,
+        redeemed_at: redeemedAt,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", id)
+      .eq("user_id", user.id);
+
+    if (updateError) {
+      return { ok: false, error: "Não foi possível registrar o resgate." };
+    }
+
+    revalidatePortfolioPages();
+    return { ok: true };
+  } catch {
+    return { ok: false, error: "Erro inesperado ao resgatar o título." };
+  }
+}
+
+export async function deleteFixedIncomeAsset(id: string): Promise<ActionResult> {
+  try {
+    if (!id || !id.trim()) {
+      return { ok: false, error: "Título inválido." };
+    }
+
+    const supabase = await createClient();
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
+
+    if (authError || !user) {
+      return { ok: false, error: "Sessão expirada. Faça login novamente." };
+    }
+
+    const { error: deleteError } = await supabase
+      .from("fixed_income_assets")
+      .delete()
+      .eq("id", id)
+      .eq("user_id", user.id);
+
+    if (deleteError) {
+      return { ok: false, error: "Não foi possível excluir o título de Renda Fixa." };
+    }
+
+    revalidatePortfolioPages();
+    return { ok: true };
+  } catch {
+    return { ok: false, error: "Erro inesperado ao excluir Renda Fixa." };
+  }
+}

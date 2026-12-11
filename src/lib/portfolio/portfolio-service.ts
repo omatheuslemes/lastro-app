@@ -1,0 +1,423 @@
+import "server-only";
+
+import { calculateFixedIncomePosition } from "@/lib/market/fixed-income-calc";
+import { isMarketOpen, shouldRefreshQuote } from "@/lib/market/market-hours";
+import { refreshQuotes } from "@/lib/market/quote-service";
+import { classifyQuoteSymbol, FX_USDBRL_SYMBOL } from "@/lib/market/symbols";
+import {
+  ASSET_CLASS_META,
+  PORTFOLIO_CLASS_ORDER,
+  type FixedIncomePosition,
+  type PortfolioGroup,
+  type PortfolioSnapshot,
+  type VariableAssetPosition,
+} from "@/lib/portfolio/types";
+import { createClient } from "@/lib/supabase/server";
+import type {
+  AssetClass,
+  FixedIncomeAsset,
+  MacroRatesCache,
+  QuoteCacheRow,
+  VariableAsset,
+} from "@/types/database";
+
+const MACRO_PAGE_SIZE = 1_000;
+const MACRO_MAX_PAGES = 15;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function safeFinite(value: unknown, fallback = 0): number {
+  const num = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(num) ? num : fallback;
+}
+
+function getDefaultMacroStartDate(now: Date = new Date()): string {
+  const past = new Date(now.getTime() - 60 * DAY_MS);
+  const yyyy = past.getUTCFullYear();
+  const mm = String(past.getUTCMonth() + 1).padStart(2, "0");
+  const dd = String(past.getUTCDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function resolveMacroStartDate(fixedAssets: readonly FixedIncomeAsset[]): string {
+  if (fixedAssets.length === 0) {
+    return getDefaultMacroStartDate();
+  }
+
+  let earliest: string | null = null;
+  for (const asset of fixedAssets) {
+    const raw = typeof asset.applied_at === "string" ? asset.applied_at.slice(0, 10) : "";
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) continue;
+    if (!earliest || raw < earliest) {
+      earliest = raw;
+    }
+  }
+
+  if (!earliest) {
+    return getDefaultMacroStartDate();
+  }
+
+  // Inclui o 1º dia do mês de aplicação para não perder o IPCA mensal (série 433).
+  return `${earliest.slice(0, 7)}-01`;
+}
+
+async function fetchMacroRatesSince(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  minDate: string,
+): Promise<MacroRatesCache[]> {
+  const rows: MacroRatesCache[] = [];
+
+  for (let page = 0; page < MACRO_MAX_PAGES; page++) {
+    const from = page * MACRO_PAGE_SIZE;
+    const to = from + MACRO_PAGE_SIZE - 1;
+
+    const { data, error } = await supabase
+      .from("macro_rates_cache")
+      .select("series_code, ref_date, rate_value, updated_at")
+      .gte("ref_date", minDate)
+      .order("ref_date", { ascending: true })
+      .order("series_code", { ascending: true })
+      .range(from, to);
+
+    if (error || !Array.isArray(data) || data.length === 0) {
+      break;
+    }
+
+    rows.push(...(data as MacroRatesCache[]));
+    if (data.length < MACRO_PAGE_SIZE) {
+      break;
+    }
+  }
+
+  // Garante a meta Selic vigente antes de `minDate` caso não tenha mudado no intervalo.
+  const { data: priorTarget } = await supabase
+    .from("macro_rates_cache")
+    .select("series_code, ref_date, rate_value, updated_at")
+    .eq("series_code", 432)
+    .lte("ref_date", minDate)
+    .order("ref_date", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (priorTarget) {
+    rows.unshift(priorTarget as MacroRatesCache);
+  }
+
+  return rows;
+}
+
+export async function getPortfolioSnapshot(userId: string): Promise<PortfolioSnapshot> {
+  const supabase = await createClient();
+
+  const [variableRes, fixedRes] = await Promise.all([
+    supabase
+      .from("variable_assets")
+      .select("*")
+      .eq("user_id", userId)
+      .gt("quantity", 0)
+      .order("ticker", { ascending: true }),
+    supabase
+      .from("fixed_income_assets")
+      .select("*")
+      .eq("user_id", userId)
+      .eq("status", "active")
+      .order("applied_at", { ascending: false }),
+  ]);
+
+  const variableAssets = (variableRes.data ?? []) as VariableAsset[];
+  const fixedAssets = (fixedRes.data ?? []) as FixedIncomeAsset[];
+
+  const quoteSymbolsSet = new Set<string>([FX_USDBRL_SYMBOL]);
+  let hasUsdAsset = false;
+
+  for (const asset of variableAssets) {
+    if (asset.quote_symbol) {
+      quoteSymbolsSet.add(asset.quote_symbol.trim().toUpperCase());
+    }
+    if (asset.currency === "USD") {
+      hasUsdAsset = true;
+    }
+  }
+
+  const quoteSymbols = Array.from(quoteSymbolsSet);
+  const minMacroDate = resolveMacroStartDate(fixedAssets);
+
+  const [quotesRes, macroRates] = await Promise.all([
+    quoteSymbols.length > 0
+      ? supabase.from("quotes_cache").select("*").in("symbol", quoteSymbols)
+      : Promise.resolve({ data: [] as QuoteCacheRow[] }),
+    fetchMacroRatesSince(supabase, minMacroDate),
+  ]);
+
+  const quotesBySymbol = new Map<string, QuoteCacheRow>();
+  for (const row of (quotesRes.data ?? []) as QuoteCacheRow[]) {
+    quotesBySymbol.set(row.symbol.trim().toUpperCase(), row);
+  }
+
+  // Resolve taxa de câmbio USD/BRL; busca automaticamente se houver ativo USD sem cache.
+  let fxQuote = quotesBySymbol.get(FX_USDBRL_SYMBOL) ?? null;
+  if (hasUsdAsset && (!fxQuote || !Number.isFinite(Number(fxQuote.price)) || Number(fxQuote.price) <= 0)) {
+    try {
+      const fxRefresh = await refreshQuotes({ symbols: [FX_USDBRL_SYMBOL], force: false });
+      const refreshedFx = fxRefresh.quotes[FX_USDBRL_SYMBOL];
+      if (refreshedFx && Number.isFinite(Number(refreshedFx.price)) && Number(refreshedFx.price) > 0) {
+        fxQuote = refreshedFx;
+        quotesBySymbol.set(FX_USDBRL_SYMBOL, refreshedFx);
+      }
+    } catch {
+      // Fallback seguro: marca missingFxRate sem quebrar a renderização.
+    }
+  }
+
+  const rawFxPrice = fxQuote ? safeFinite(fxQuote.price, 0) : 0;
+  const usdBrlRate = rawFxPrice > 0 ? rawFxPrice : null;
+  const usdBrlUpdatedAt = fxQuote?.updated_at ?? null;
+  const missingFxRate = hasUsdAsset && usdBrlRate === null;
+
+  let lastQuoteUpdateAt: string | null = null;
+  let lastQuoteUpdateMs = -1;
+  let isAnyMarketOpen = false;
+
+  const trackQuoteTimestamp = (iso: string | null | undefined) => {
+    if (!iso) return;
+    const ms = Date.parse(iso);
+    if (!Number.isNaN(ms) && ms > lastQuoteUpdateMs) {
+      lastQuoteUpdateMs = ms;
+      lastQuoteUpdateAt = iso;
+    }
+  };
+
+  if (hasUsdAsset && usdBrlUpdatedAt) {
+    trackQuoteTimestamp(usdBrlUpdatedAt);
+  }
+
+  const now = new Date();
+  const variableByClass = new Map<AssetClass, VariableAssetPosition[]>();
+
+  for (const asset of variableAssets) {
+    const symbolKey = asset.quote_symbol.trim().toUpperCase();
+    const quote = quotesBySymbol.get(symbolKey) ?? null;
+    const segment = classifyQuoteSymbol(symbolKey);
+
+    if (isMarketOpen(segment, now)) {
+      isAnyMarketOpen = true;
+    }
+
+    const quantity = Math.max(0, safeFinite(asset.quantity, 0));
+    const averagePrice = Math.max(0, safeFinite(asset.average_price, 0));
+
+    const quotePrice = quote ? safeFinite(quote.price, 0) : 0;
+    const isQuoteMissing = !quote || quotePrice <= 0;
+    const currentPrice = isQuoteMissing ? null : quotePrice;
+
+    const rawPrevClose =
+      quote && quote.previous_close !== null && quote.previous_close !== undefined
+        ? safeFinite(quote.previous_close, 0)
+        : 0;
+    const previousClose = !isQuoteMissing && rawPrevClose > 0 ? rawPrevClose : null;
+
+    let changePercent: number | null = null;
+    if (!isQuoteMissing) {
+      if (quote.change_percent !== null && quote.change_percent !== undefined) {
+        const parsedChange = safeFinite(quote.change_percent, Number.NaN);
+        if (Number.isFinite(parsedChange)) {
+          changePercent = parsedChange;
+        }
+      }
+      if (changePercent === null && currentPrice !== null && previousClose !== null && previousClose > 0) {
+        changePercent = ((currentPrice - previousClose) / previousClose) * 100;
+      }
+    }
+
+    const quoteUpdatedAt = quote?.updated_at ?? null;
+    if (!isQuoteMissing) {
+      trackQuoteTimestamp(quoteUpdatedAt);
+    }
+
+    const isQuoteStale = quote ? shouldRefreshQuote(symbolKey, quote, false, now) : false;
+
+    const totalInvestedNative = quantity * averagePrice;
+    const valuationUnitPrice = currentPrice ?? averagePrice;
+    const currentValueNative = quantity * valuationUnitPrice;
+    const gainNative = currentValueNative - totalInvestedNative;
+    const gainPercent =
+      totalInvestedNative > 0 ? (gainNative / totalInvestedNative) * 100 : 0;
+
+    const fxMultiplier = asset.currency === "USD" ? (usdBrlRate ?? 0) : 1;
+    const totalInvestedBrl = totalInvestedNative * fxMultiplier;
+    const currentValueBrl = currentValueNative * fxMultiplier;
+    const gainBrl = gainNative * fxMultiplier;
+    const dayChangeBrl =
+      currentPrice !== null && previousClose !== null
+        ? quantity * (currentPrice - previousClose) * fxMultiplier
+        : 0;
+
+    const position: VariableAssetPosition = {
+      id: asset.id,
+      ticker: asset.ticker,
+      quoteSymbol: asset.quote_symbol,
+      name: asset.name,
+      assetClass: asset.asset_class,
+      currency: asset.currency,
+      quantity,
+      averagePrice,
+      notes: asset.notes,
+      currentPrice,
+      previousClose,
+      changePercent,
+      quoteUpdatedAt,
+      isQuoteMissing,
+      isQuoteStale,
+      totalInvestedNative,
+      currentValueNative,
+      gainNative,
+      gainPercent,
+      totalInvestedBrl,
+      currentValueBrl,
+      gainBrl,
+      dayChangeBrl,
+    };
+
+    const list = variableByClass.get(asset.asset_class);
+    if (list) {
+      list.push(position);
+    } else {
+      variableByClass.set(asset.asset_class, [position]);
+    }
+  }
+
+  const fixedPositions: FixedIncomePosition[] = fixedAssets.map((asset) => {
+    const investedAmount = Math.max(0, safeFinite(asset.invested_amount, 0));
+    const rate = safeFinite(asset.rate, 0);
+    const calc = calculateFixedIncomePosition(
+      {
+        indexer: asset.indexer,
+        rate,
+        invested_amount: investedAmount,
+        applied_at: asset.applied_at,
+        maturity_date: asset.maturity_date,
+        status: asset.status,
+        redeemed_amount: asset.redeemed_amount,
+        redeemed_at: asset.redeemed_at,
+      },
+      macroRates,
+    );
+
+    return {
+      id: asset.id,
+      name: asset.name,
+      issuer: asset.issuer,
+      type: asset.type,
+      indexer: asset.indexer,
+      rate,
+      investedAmount,
+      appliedAt: asset.applied_at,
+      maturityDate: asset.maturity_date,
+      status: asset.status,
+      notes: asset.notes,
+      grossBalance: calc.grossBalance,
+      totalGain: calc.totalGain,
+      totalGainPercent: calc.totalGainPercent,
+      dailyGain: calc.dailyGain,
+      dailyGainPercent: calc.dailyGainPercent,
+      usedRatesUntil: calc.usedRatesUntil,
+    };
+  });
+
+  // Consolida totais gerais em BRL.
+  let totalPatrimonyBrl = 0;
+  let totalInvestedBrl = 0;
+  let totalDayChangeBrl = 0;
+
+  for (const positions of variableByClass.values()) {
+    for (const item of positions) {
+      totalPatrimonyBrl += item.currentValueBrl;
+      totalInvestedBrl += item.totalInvestedBrl;
+      totalDayChangeBrl += item.dayChangeBrl;
+    }
+  }
+
+  for (const item of fixedPositions) {
+    totalPatrimonyBrl += item.grossBalance;
+    totalInvestedBrl += item.investedAmount;
+    totalDayChangeBrl += item.dailyGain;
+  }
+
+  const totalGainBrl = totalPatrimonyBrl - totalInvestedBrl;
+  const totalGainPercent =
+    totalInvestedBrl > 0 ? (totalGainBrl / totalInvestedBrl) * 100 : 0;
+
+  const previousPatrimonyBrl = totalPatrimonyBrl - totalDayChangeBrl;
+  const totalDayChangePercent =
+    previousPatrimonyBrl > 0 ? (totalDayChangeBrl / previousPatrimonyBrl) * 100 : 0;
+
+  // Monta os grupos na ordem canônica, ordenando itens por valor atual decrescente.
+  const groups: PortfolioGroup[] = [];
+
+  for (const classKey of PORTFOLIO_CLASS_ORDER) {
+    if (classKey === "renda_fixa") {
+      if (fixedPositions.length === 0) continue;
+
+      const sortedFixed = [...fixedPositions].sort((a, b) => b.grossBalance - a.grossBalance);
+      const groupValue = sortedFixed.reduce((sum, item) => sum + item.grossBalance, 0);
+      const groupInvested = sortedFixed.reduce((sum, item) => sum + item.investedAmount, 0);
+      const groupGain = groupValue - groupInvested;
+      const groupGainPercent = groupInvested > 0 ? (groupGain / groupInvested) * 100 : 0;
+      const allocationPercent =
+        totalPatrimonyBrl > 0 ? (groupValue / totalPatrimonyBrl) * 100 : 0;
+
+      groups.push({
+        kind: "fixed_income",
+        assetClass: "renda_fixa",
+        label: ASSET_CLASS_META.renda_fixa.label,
+        totalValueBrl: groupValue,
+        totalInvestedBrl: groupInvested,
+        totalGainBrl: groupGain,
+        totalGainPercent: groupGainPercent,
+        allocationPercent,
+        items: sortedFixed,
+      });
+      continue;
+    }
+
+    const items = variableByClass.get(classKey);
+    if (!items || items.length === 0) continue;
+
+    const sortedItems = [...items].sort((a, b) => b.currentValueBrl - a.currentValueBrl);
+    const groupValue = sortedItems.reduce((sum, item) => sum + item.currentValueBrl, 0);
+    const groupInvested = sortedItems.reduce((sum, item) => sum + item.totalInvestedBrl, 0);
+    const groupGain = groupValue - groupInvested;
+    const groupGainPercent = groupInvested > 0 ? (groupGain / groupInvested) * 100 : 0;
+    const allocationPercent =
+      totalPatrimonyBrl > 0 ? (groupValue / totalPatrimonyBrl) * 100 : 0;
+
+    groups.push({
+      kind: "variable",
+      assetClass: classKey,
+      label: ASSET_CLASS_META[classKey].label,
+      totalValueBrl: groupValue,
+      totalInvestedBrl: groupInvested,
+      totalGainBrl: groupGain,
+      totalGainPercent: groupGainPercent,
+      allocationPercent,
+      items: sortedItems,
+    });
+  }
+
+  return {
+    totalPatrimonyBrl,
+    totalInvestedBrl,
+    totalGainBrl,
+    totalGainPercent,
+    totalDayChangeBrl,
+    totalDayChangePercent,
+    usdBrlRate,
+    usdBrlUpdatedAt,
+    missingFxRate,
+    lastQuoteUpdateAt,
+    isAnyMarketOpen,
+    hasVariableAssets: variableAssets.length > 0,
+    hasFixedIncomeAssets: fixedPositions.length > 0,
+    totalAssetsCount: variableAssets.length + fixedPositions.length,
+    groups,
+  };
+}

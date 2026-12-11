@@ -1,0 +1,712 @@
+"use client";
+
+import {
+  AlertCircle,
+  Briefcase,
+  ChevronRight,
+  Plus,
+} from "lucide-react";
+import { useMemo, useState } from "react";
+
+import {
+  AddAssetDialog,
+  type VariableTransactionPreset,
+} from "@/components/portfolio/add-asset-dialog";
+import { AssetDetailDialog } from "@/components/portfolio/asset-detail-dialog";
+import { FixedIncomeActionsDialog } from "@/components/portfolio/fixed-income-actions-dialog";
+import { QuoteStatusInline } from "@/components/portfolio/quote-status-inline";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { EmptyState } from "@/components/ui-lastro/empty-state";
+import { Money, Percent } from "@/components/ui-lastro/money";
+import { formatBRL, formatQuantity } from "@/lib/format";
+import type {
+  FixedIncomePosition,
+  PortfolioClassKey,
+  PortfolioSnapshot,
+  VariableAssetPosition,
+} from "@/lib/portfolio/types";
+import { formatFixedIncomeRate } from "@/lib/portfolio/types";
+import { cn } from "@/lib/utils";
+import type { TransactionType } from "@/types/database";
+
+export function PortfolioView({
+  snapshot,
+  initialFilter = "all",
+}: {
+  snapshot: PortfolioSnapshot;
+  initialFilter?: "all" | PortfolioClassKey;
+}) {
+  const [selectedFilter, setSelectedFilter] = useState<"all" | PortfolioClassKey>(
+    initialFilter,
+  );
+
+  // Controle de modais
+  const [isAddOpen, setIsAddOpen] = useState(false);
+  const [addDefaultTab, setAddDefaultTab] = useState<"rv" | "rf">("rv");
+  const [variablePreset, setVariablePreset] =
+    useState<VariableTransactionPreset | null>(null);
+  const [editingFixedIncome, setEditingFixedIncome] =
+    useState<FixedIncomePosition | null>(null);
+
+  const [detailAssetId, setDetailAssetId] = useState<string | null>(null);
+  const [selectedFixedId, setSelectedFixedId] = useState<string | null>(null);
+
+  // Busca sempre a versão mais recente do snapshot após router.refresh().
+  const detailAsset = useMemo<VariableAssetPosition | null>(() => {
+    if (!detailAssetId) return null;
+    for (const group of snapshot.groups) {
+      if (group.kind !== "variable") continue;
+      const found = group.items.find((item) => item.id === detailAssetId);
+      if (found) return found;
+    }
+    return null;
+  }, [detailAssetId, snapshot.groups]);
+
+  const selectedFixedAsset = useMemo<FixedIncomePosition | null>(() => {
+    if (!selectedFixedId) return null;
+    for (const group of snapshot.groups) {
+      if (group.kind !== "fixed_income") continue;
+      const found = group.items.find((item) => item.id === selectedFixedId);
+      if (found) return found;
+    }
+    return null;
+  }, [selectedFixedId, snapshot.groups]);
+
+  const filterOptions = useMemo(() => {
+    return snapshot.groups.map((group) => ({
+      key: group.assetClass,
+      label: group.label,
+      count: group.items.length,
+    }));
+  }, [snapshot.groups]);
+
+  const activeFilter =
+    selectedFilter === "all" ||
+    snapshot.groups.some((g) => g.assetClass === selectedFilter)
+      ? selectedFilter
+      : "all";
+
+  const visibleGroups = useMemo(() => {
+    if (activeFilter === "all") return snapshot.groups;
+    return snapshot.groups.filter((g) => g.assetClass === activeFilter);
+  }, [activeFilter, snapshot.groups]);
+
+  function openNewLaunch(tab: "rv" | "rf" = "rv") {
+    setEditingFixedIncome(null);
+    setVariablePreset(null);
+    setAddDefaultTab(tab);
+    setIsAddOpen(true);
+  }
+
+  function handleQuickTrade(asset: VariableAssetPosition, type: TransactionType) {
+    setDetailAssetId(null);
+    setEditingFixedIncome(null);
+    setAddDefaultTab("rv");
+    setVariablePreset({
+      assetClass: asset.assetClass,
+      ticker: asset.ticker,
+      name: asset.name,
+      type,
+      unitPrice: asset.currentPrice,
+      heldQuantity: asset.quantity,
+      currency: asset.currency,
+      lockAsset: true,
+    });
+    setIsAddOpen(true);
+  }
+
+  function handleEditFixedIncome(asset: FixedIncomePosition) {
+    setSelectedFixedId(null);
+    setVariablePreset(null);
+    setEditingFixedIncome(asset);
+    setAddDefaultTab("rf");
+    setIsAddOpen(true);
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Cabeçalho da página */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0">
+          <h1 className="hidden text-xl font-semibold tracking-tight md:block">
+            Carteira
+          </h1>
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground md:mt-1">
+            {snapshot.hasVariableAssets ? (
+              <QuoteStatusInline
+                lastQuoteUpdateAt={snapshot.lastQuoteUpdateAt}
+                isAnyMarketOpen={snapshot.isAnyMarketOpen}
+              />
+            ) : (
+              <span>Renda variável e renda fixa em um só lugar.</span>
+            )}
+            {snapshot.usdBrlRate !== null && (
+              <span className="font-numeric">
+                · USD {formatBRL(snapshot.usdBrlRate)}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <Button
+          type="button"
+          onClick={() => openNewLaunch("rv")}
+          className="w-full shrink-0 sm:w-auto"
+        >
+          <Plus className="size-4" />
+          Novo lançamento
+        </Button>
+      </div>
+
+      {/* Alerta discreto caso falte taxa USD/BRL */}
+      {snapshot.missingFxRate && (
+        <div className="flex items-start gap-2.5 rounded-lg border bg-card px-3.5 py-2.5 text-xs text-muted-foreground">
+          <AlertCircle className="mt-0.5 size-4 shrink-0" />
+          <span>
+            Cotação do dólar indisponível no momento. Ativos em USD aparecem na
+            moeda original sem conversão para BRL.
+          </span>
+        </div>
+      )}
+
+      {snapshot.totalAssetsCount === 0 ? (
+        <Card>
+          <EmptyState
+            icon={Briefcase}
+            title="Sua carteira ainda está vazia"
+            description="Cadastre seu primeiro ativo de Renda Variável ou Renda Fixa em segundos."
+          >
+            <Button
+              type="button"
+              onClick={() => openNewLaunch("rv")}
+              className="mt-5"
+            >
+              <Plus className="size-4" />
+              Novo lançamento
+            </Button>
+          </EmptyState>
+        </Card>
+      ) : (
+        <>
+          {/* Resumo compacto no topo (3 métricas em font-numeric) */}
+          <section
+            aria-label="Resumo da carteira"
+            className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:gap-4"
+          >
+            <Card className="col-span-2 gap-1 px-4 py-3.5 sm:col-span-1 md:px-5 md:py-4">
+              <p className="truncate text-xs font-medium text-muted-foreground">
+                Patrimônio na Carteira
+              </p>
+              <p className="truncate text-xl font-semibold tracking-tight md:text-2xl">
+                <Money value={snapshot.totalPatrimonyBrl} />
+              </p>
+              {snapshot.totalDayChangeBrl !== 0 && (
+                <p className="truncate text-xs text-muted-foreground">
+                  Dia:{" "}
+                  <Money value={snapshot.totalDayChangeBrl} signed tone />{" "}
+                  (<Percent value={snapshot.totalDayChangePercent} signed tone />)
+                </p>
+              )}
+            </Card>
+
+            <Card className="gap-1 px-4 py-3.5 md:px-5 md:py-4">
+              <p className="truncate text-xs font-medium text-muted-foreground">
+                Custo Total
+              </p>
+              <p className="truncate text-lg font-semibold tracking-tight md:text-2xl">
+                <Money value={snapshot.totalInvestedBrl} />
+              </p>
+              <p className="truncate text-xs text-muted-foreground font-numeric">
+                {snapshot.totalAssetsCount}{" "}
+                {snapshot.totalAssetsCount === 1 ? "ativo" : "ativos"}
+              </p>
+            </Card>
+
+            <Card className="gap-1 px-4 py-3.5 md:px-5 md:py-4">
+              <p className="truncate text-xs font-medium text-muted-foreground">
+                Resultado Total
+              </p>
+              <p className="truncate text-lg font-semibold tracking-tight md:text-2xl">
+                <Money value={snapshot.totalGainBrl} signed tone />
+              </p>
+              <p className="truncate text-xs">
+                <Percent value={snapshot.totalGainPercent} signed tone />
+              </p>
+            </Card>
+          </section>
+
+          {/* Filtro rápido por classe */}
+          {filterOptions.length > 1 && (
+            <div
+              role="tablist"
+              aria-label="Filtrar por classe de ativo"
+              className="-mx-4 flex items-center gap-1.5 overflow-x-auto px-4 pb-1 sm:mx-0 sm:px-0"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeFilter === "all"}
+                onClick={() => setSelectedFilter("all")}
+                className={cn(
+                  "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors",
+                  activeFilter === "all"
+                    ? "border-foreground bg-foreground text-background"
+                    : "border-border bg-card text-muted-foreground hover:text-foreground",
+                )}
+              >
+                <span>Todos</span>
+                <span className="font-numeric opacity-75">
+                  {snapshot.totalAssetsCount}
+                </span>
+              </button>
+
+              {filterOptions.map((opt) => {
+                const active = activeFilter === opt.key;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setSelectedFilter(opt.key)}
+                    className={cn(
+                      "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition-colors",
+                      active
+                        ? "border-foreground bg-foreground text-background"
+                        : "border-border bg-card text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    <span>{opt.label}</span>
+                    <span className="font-numeric opacity-75">{opt.count}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Lista agrupada por classe */}
+          <div className="space-y-6">
+            {visibleGroups.map((group) => (
+              <section key={group.assetClass} className="space-y-2.5">
+                {/* Cabeçalho do grupo */}
+                <div className="flex items-baseline justify-between gap-3 px-0.5">
+                  <div className="flex min-w-0 items-baseline gap-2">
+                    <h2 className="text-sm font-semibold tracking-tight">
+                      {group.label}
+                    </h2>
+                    <span className="text-xs text-muted-foreground font-numeric">
+                      {group.items.length}{" "}
+                      {group.items.length === 1 ? "posição" : "posições"}
+                    </span>
+                  </div>
+
+                  <div className="flex shrink-0 items-baseline gap-2 text-xs">
+                    <span className="font-semibold text-foreground">
+                      <Money value={group.totalValueBrl} />
+                    </span>
+                    <span className="text-muted-foreground font-numeric">
+                      <Percent value={group.allocationPercent} />
+                    </span>
+                  </div>
+                </div>
+
+                {group.kind === "variable" ? (
+                  <Card className="gap-0 overflow-hidden py-0">
+                    {/* Desktop: tabela alinhada */}
+                    <div className="hidden overflow-x-auto md:block">
+                      <table className="w-full border-collapse text-sm">
+                        <thead>
+                          <tr className="border-b bg-muted/30 text-left text-xs font-medium text-muted-foreground">
+                            <th className="px-4 py-2.5 font-medium">Ativo</th>
+                            <th className="px-4 py-2.5 text-right font-medium">
+                              Qtd
+                            </th>
+                            <th className="px-4 py-2.5 text-right font-medium">
+                              Preço Médio
+                            </th>
+                            <th className="px-4 py-2.5 text-right font-medium">
+                              Cotação
+                            </th>
+                            <th className="px-4 py-2.5 text-right font-medium">
+                              Total
+                            </th>
+                            <th className="px-4 py-2.5 text-right font-medium">
+                              Resultado
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y">
+                          {group.items.map((item) => {
+                            const isUsd = item.currency === "USD";
+                            return (
+                              <tr
+                                key={item.id}
+                                onClick={() => setDetailAssetId(item.id)}
+                                tabIndex={0}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter" || e.key === " ") {
+                                    e.preventDefault();
+                                    setDetailAssetId(item.id);
+                                  }
+                                }}
+                                className="cursor-pointer transition-colors hover:bg-muted/30 focus-visible:bg-muted/30 focus-visible:outline-none"
+                              >
+                                <td className="max-w-[230px] px-4 py-3">
+                                  <div className="flex items-center gap-2">
+                                    <span className="font-mono font-semibold tracking-tight">
+                                      {item.ticker}
+                                    </span>
+                                    {isUsd && (
+                                      <Badge
+                                        variant="outline"
+                                        className="h-4 px-1.5 text-[10px]"
+                                      >
+                                        USD
+                                      </Badge>
+                                    )}
+                                  </div>
+                                  <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                                    {item.name ?? "—"}
+                                  </p>
+                                </td>
+
+                                <td className="px-4 py-3 text-right font-numeric">
+                                  {formatQuantity(item.quantity)}
+                                </td>
+
+                                <td className="px-4 py-3 text-right">
+                                  <Money
+                                    value={item.averagePrice}
+                                    currency={item.currency}
+                                  />
+                                </td>
+
+                                <td className="px-4 py-3 text-right">
+                                  {item.isQuoteMissing ? (
+                                    <span className="text-xs text-muted-foreground">
+                                      Sem cotação
+                                    </span>
+                                  ) : (
+                                    <div>
+                                      <p>
+                                        <Money
+                                          value={item.currentPrice}
+                                          currency={item.currency}
+                                        />
+                                      </p>
+                                      {item.changePercent !== null && (
+                                        <p className="text-xs">
+                                          <Percent
+                                            value={item.changePercent}
+                                            signed
+                                            tone
+                                          />
+                                        </p>
+                                      )}
+                                    </div>
+                                  )}
+                                </td>
+
+                                <td className="px-4 py-3 text-right">
+                                  <p className="font-medium">
+                                    {isUsd && snapshot.missingFxRate ? (
+                                      <Money
+                                        value={item.currentValueNative}
+                                        currency="USD"
+                                      />
+                                    ) : (
+                                      <Money value={item.currentValueBrl} />
+                                    )}
+                                  </p>
+                                  {isUsd && !snapshot.missingFxRate && (
+                                    <p className="text-xs text-muted-foreground">
+                                      <Money
+                                        value={item.currentValueNative}
+                                        currency="USD"
+                                      />
+                                    </p>
+                                  )}
+                                </td>
+
+                                <td className="px-4 py-3 text-right">
+                                  <p className="font-medium">
+                                    {isUsd && snapshot.missingFxRate ? (
+                                      <Money
+                                        value={item.gainNative}
+                                        currency="USD"
+                                        signed
+                                        tone
+                                      />
+                                    ) : (
+                                      <Money
+                                        value={item.gainBrl}
+                                        signed
+                                        tone
+                                      />
+                                    )}
+                                  </p>
+                                  <p className="text-xs">
+                                    <Percent
+                                      value={item.gainPercent}
+                                      signed
+                                      tone
+                                    />
+                                  </p>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {/* Mobile: cards/linhas densas */}
+                    <div className="divide-y md:hidden">
+                      {group.items.map((item) => {
+                        const isUsd = item.currency === "USD";
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => setDetailAssetId(item.id)}
+                            className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors active:bg-muted/40"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-mono text-sm font-semibold tracking-tight">
+                                  {item.ticker}
+                                </span>
+                                {isUsd && (
+                                  <Badge
+                                    variant="outline"
+                                    className="h-4 px-1 text-[10px]"
+                                  >
+                                    USD
+                                  </Badge>
+                                )}
+                              </div>
+                              {item.name && (
+                                <p className="truncate text-xs text-muted-foreground">
+                                  {item.name}
+                                </p>
+                              )}
+                              <p className="mt-0.5 truncate text-xs text-muted-foreground font-numeric">
+                                {formatQuantity(item.quantity)} · PM{" "}
+                                <Money
+                                  value={item.averagePrice}
+                                  currency={item.currency}
+                                />
+                              </p>
+                            </div>
+
+                            <div className="shrink-0 text-right">
+                              <p className="text-sm font-semibold">
+                                {isUsd && snapshot.missingFxRate ? (
+                                  <Money
+                                    value={item.currentValueNative}
+                                    currency="USD"
+                                  />
+                                ) : (
+                                  <Money value={item.currentValueBrl} />
+                                )}
+                              </p>
+                              <p className="mt-0.5 text-xs">
+                                {item.isQuoteMissing ? (
+                                  <span className="text-muted-foreground">
+                                    Sem cotação
+                                  </span>
+                                ) : (
+                                  <>
+                                    <Money
+                                      value={item.currentPrice}
+                                      currency={item.currency}
+                                      className="text-muted-foreground"
+                                    />{" "}
+                                    {item.changePercent !== null && (
+                                      <Percent
+                                        value={item.changePercent}
+                                        signed
+                                        tone
+                                      />
+                                    )}
+                                  </>
+                                )}
+                              </p>
+                              <p className="mt-0.5 text-xs">
+                                {isUsd && snapshot.missingFxRate ? (
+                                  <Money
+                                    value={item.gainNative}
+                                    currency="USD"
+                                    signed
+                                    tone
+                                  />
+                                ) : (
+                                  <Money value={item.gainBrl} signed tone />
+                                )}{" "}
+                                <span className="text-muted-foreground">·</span>{" "}
+                                <Percent
+                                  value={item.gainPercent}
+                                  signed
+                                  tone
+                                />
+                              </p>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </Card>
+                ) : (
+                  <Card className="gap-0 overflow-hidden py-0">
+                    {/* Desktop: Renda Fixa tabular */}
+                    <div className="hidden overflow-x-auto md:block">
+                      <table className="w-full border-collapse text-sm">
+                        <thead>
+                          <tr className="border-b bg-muted/30 text-left text-xs font-medium text-muted-foreground">
+                            <th className="px-4 py-2.5 font-medium">Título</th>
+                            <th className="px-4 py-2.5 text-right font-medium">
+                              Taxa
+                            </th>
+                            <th className="px-4 py-2.5 text-right font-medium">
+                              Aplicado
+                            </th>
+                            <th className="px-4 py-2.5 text-right font-medium">
+                              Saldo Bruto
+                            </th>
+                            <th className="px-4 py-2.5 text-right font-medium">
+                              Rendimento
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y">
+                          {group.items.map((item) => (
+                            <tr
+                              key={item.id}
+                              onClick={() => setSelectedFixedId(item.id)}
+                              tabIndex={0}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" || e.key === " ") {
+                                  e.preventDefault();
+                                  setSelectedFixedId(item.id);
+                                }
+                              }}
+                              className="cursor-pointer transition-colors hover:bg-muted/30 focus-visible:bg-muted/30 focus-visible:outline-none"
+                            >
+                              <td className="max-w-[260px] px-4 py-3">
+                                <p className="truncate font-medium">
+                                  {item.name}
+                                </p>
+                                <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                                  {item.issuer ?? "Emissor não informado"}
+                                </p>
+                              </td>
+                              <td className="px-4 py-3 text-right text-xs font-medium font-numeric">
+                                {formatFixedIncomeRate(item.indexer, item.rate)}
+                              </td>
+                              <td className="px-4 py-3 text-right">
+                                <Money value={item.investedAmount} />
+                              </td>
+                              <td className="px-4 py-3 text-right font-medium">
+                                <Money value={item.grossBalance} />
+                              </td>
+                              <td className="px-4 py-3 text-right">
+                                <p className="font-medium">
+                                  <Money value={item.totalGain} signed tone />
+                                </p>
+                                <p className="text-xs">
+                                  <Percent
+                                    value={item.totalGainPercent}
+                                    signed
+                                    tone
+                                  />
+                                </p>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    {/* Mobile: Renda Fixa */}
+                    <div className="divide-y md:hidden">
+                      {group.items.map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => setSelectedFixedId(item.id)}
+                          className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors active:bg-muted/40"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-sm font-medium">
+                              {item.name}
+                            </p>
+                            <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                              {item.issuer ? `${item.issuer} · ` : ""}
+                              <span className="font-numeric">
+                                {formatFixedIncomeRate(item.indexer, item.rate)}
+                              </span>
+                            </p>
+                            <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                              Aplicado: <Money value={item.investedAmount} />
+                            </p>
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-2 text-right">
+                            <div>
+                              <p className="text-sm font-semibold">
+                                <Money value={item.grossBalance} />
+                              </p>
+                              <p className="mt-0.5 text-xs">
+                                <Money value={item.totalGain} signed tone />{" "}
+                                <span className="text-muted-foreground">·</span>{" "}
+                                <Percent
+                                  value={item.totalGainPercent}
+                                  signed
+                                  tone
+                                />
+                              </p>
+                            </div>
+                            <ChevronRight className="size-4 text-muted-foreground" />
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </Card>
+                )}
+              </section>
+            ))}
+          </div>
+        </>
+      )}
+
+      {/* Modais */}
+      <AddAssetDialog
+        open={isAddOpen}
+        onOpenChange={setIsAddOpen}
+        defaultTab={addDefaultTab}
+        variablePreset={variablePreset}
+        editingFixedIncome={editingFixedIncome}
+      />
+
+      <AssetDetailDialog
+        asset={detailAsset}
+        open={detailAsset !== null}
+        onOpenChange={(open) => {
+          if (!open) setDetailAssetId(null);
+        }}
+        onQuickTrade={handleQuickTrade}
+      />
+
+      <FixedIncomeActionsDialog
+        asset={selectedFixedAsset}
+        open={selectedFixedAsset !== null}
+        onOpenChange={(open) => {
+          if (!open) setSelectedFixedId(null);
+        }}
+        onEdit={handleEditFixedIncome}
+      />
+    </div>
+  );
+}
