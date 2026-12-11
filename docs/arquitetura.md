@@ -1,0 +1,121 @@
+# Arquitetura e Fluxo de Dados
+
+[← Índice da Documentação](./index.md) · [← README](../README.md)
+
+O **Lastro** adota uma arquitetura **server-first** sobre Next.js 16.5 (App Router) com PWA instalável (`src/app/manifest.ts`) e persistência no Supabase (PostgreSQL + Auth + RLS). Toda comunicação com APIs de mercado externas ocorre exclusivamente no servidor (`import "server-only"`), evitando exposição de chaves e rate limits excessivos por usuário.
+
+---
+
+## Visão Geral dos Componentes
+
+```mermaid
+flowchart TD
+    User["Navegador / PWA (iOS, Android, Desktop)"] --> Proxy["src/proxy.ts (Next.js 16) + updateSession()"]
+    Proxy -->|"Sessão válida"| AppRoutes["App Router Server Components (/, /carteira, /proventos, /configuracoes)"]
+    Proxy -->|"Sem sessão"| Login["/login (Supabase Auth)"]
+
+    AppRoutes -->|"Montagem silenciosa (force=false)"| AutoRefresh["PortfolioAutoRefresh -> POST /api/quotes/refresh"]
+    AppRoutes -->|"Mutações de UI"| Actions["Server Actions (auth.ts, portfolio.ts, dividends.ts)"]
+    AppRoutes -->|"Sincronizações e Exportação"| ApiRoutes["Route Handlers (runtime: nodejs)"]
+
+    Actions --> SupabaseUser["Supabase Client (anon + cookie JWT / RLS)"]
+    ApiRoutes --> SupabaseUser
+    AppRoutes --> PortfolioSvc["portfolio-service.ts & dividend-service.ts"]
+
+    ApiRoutes --> QuoteSvc["quote-service.ts (TTL 15 min + market-hours.ts)"]
+    ApiRoutes --> MacroSvc["macro-service.ts (TTL 12h + backfill)"]
+    ApiRoutes --> DivSync["dividend-sync.ts (90 dias, concorrência 3)"]
+
+    QuoteSvc -->|"service_role (createAdminClient)"| QuotesCache[("quotes_cache")]
+    MacroSvc -->|"service_role (createAdminClient)"| MacroCache[("macro_rates_cache")]
+    SupabaseUser --> UserTables[("Tabelas RLS: user_settings, variable_assets, transactions, fixed_income_assets, dividends")]
+
+    QuoteSvc -->|"B3 / EUA / FX"| Yahoo["yahoo-finance2 (lote + fallback individual)"]
+    QuoteSvc -->|"Fallback FX USD/BRL"| Awesome["AwesomeAPI"]
+    QuoteSvc -->|"Cripto primário"| Binance["Binance Vision (data-api.binance.vision)"]
+    QuoteSvc -->|"Fallback Cripto"| CoinGecko["CoinGecko API"]
+    MacroSvc -->|"Séries 12, 11, 433, 432"| BCB["Banco Central do Brasil (API SGS)"]
+    DivSync -->|"Eventos de dividendos"| Yahoo
+```
+
+---
+
+## Camadas da Aplicação
+
+### 1. Autenticação, Proxy e Defesa em Profundidade
+- Em **Next.js 16.5**, o arquivo [`src/proxy.ts`](../src/proxy.ts) substitui o antigo `middleware.ts`, delegando para `updateSession()` em `src/lib/supabase/middleware.ts`.
+- O *matcher* do proxy libera arquivos estáticos e artefatos de PWA (`manifest.webmanifest`, `icons/`, `sw.js`, imagens) para que o iOS consiga instalar o app sem redirecionamento de login.
+- Dentro de `updateSession()`, a sessão é validada no servidor via `supabase.auth.getUser()` (nunca `getSession()`). Rotas de página sem usuário redirecionam para `/login`; rotas `/api/*` passam adiante para retornarem `401 Unauthorized` em JSON quando não autenticadas.
+- Como segunda camada (*defesa em profundidade*), o layout autenticado `src/app/(app)/layout.tsx` e todas as páginas/Server Actions/Route Handlers verificam novamente `supabase.auth.getUser()`.
+
+### 2. Server Components, Server Actions e Route Handlers
+- **Server Components (`src/app/(app)/**`):** renderizam o estado inicial diretamente no servidor via `getPortfolioSnapshot(user.id)` e `getDividendsOverview(user.id)`, sem expor lógica de cálculo ou chaves secretas ao cliente.
+- **Server Actions (`src/app/actions/`):** concentram mutações de usuário (`signIn`, `signUp`, `signOut`, preferências de tema/privacidade, lançamento/exclusão de transações de Renda Variável e CRUD/resgate de Renda Fixa, além de criação/confirmação/descarte/exclusão de proventos).
+- **Route Handlers (`src/app/api/**/route.ts`):** todos usam `export const runtime = "nodejs"` por conta de `yahoo-finance2` (também declarado em `serverExternalPackages` no `next.config.ts`). Atendem consulta unitária de ticker, refresh em lote de cotações, sync do BCB, sync de proventos e download CSV.
+
+---
+
+## Estratégia de Cache e Janelas de Pregão
+
+### Cotações (`quotes_cache` — `src/lib/market/market-hours.ts`)
+O Lastro compartilha um cache global de cotações por símbolo (`quotes_cache`) atualizado via `createAdminClient()` (`SUPABASE_SERVICE_ROLE_KEY`). A função `shouldRefreshQuote(symbol, cached, force, now)` decide se um provedor externo deve ser consultado:
+
+1. **Sem cache ou `force === true`:** atualiza imediatamente.
+2. **Mercado aberto no segmento do ativo:** atualiza se `now - cached.updated_at >= 15 minutos` (`OPEN_MARKET_CACHE_TTL_MS`).
+3. **Mercado fechado (`b3`, `us` ou `fx`):** retorna `false` (usa cache), **exceto** se `cached.updated_at` for anterior ao último fechamento oficial (`getLastMarketCloseMs`), garantindo a captura do preço de fechamento uma única vez após o término do pregão.
+
+| Segmento | Padrão de `quoteSymbol` | Fuso Horário | Janela de Pregão | Dias |
+| :--- | :--- | :--- | :--- | :--- |
+| `b3` | `*.SA` (ex.: `PETR4.SA`) | `America/Sao_Paulo` | `09:55` às `18:20` | Seg–Sex |
+| `us` | Demais sem sufixo (ex.: `AAPL`, `BRK-B`) | `America/New_York` *(c/ DST)* | `09:30` às `16:15` | Seg–Sex |
+| `fx` | `USDBRL=X` (ou `*=X`) | `America/Sao_Paulo` | `00:00:00` às `23:59:59` | Seg–Sex |
+| `crypto` | `*USDT` (ex.: `BTCUSDT`) | UTC / contínuo | 24 horas (TTL 15 min) | Todos os dias |
+
+> [!TIP]
+> Ao montar `/` ou `/carteira`, o componente cliente `PortfolioAutoRefresh` dispara uma chamada silenciosa `POST /api/quotes/refresh` com `force: false`. Se houver atualizações reais (`updatedCount > 0`), ele chama `router.refresh()` sem bloquear o carregamento inicial.
+
+### Séries Macroeconômicas (`macro_rates_cache` — `src/lib/market/macro-service.ts`)
+- Cache global com **TTL de 12 horas** (`MACRO_CACHE_TTL_MS`) para as 4 séries do SGS/BCB:
+  - `12`: CDI diário (% a.d.)
+  - `11`: Selic diária (% a.d.)
+  - `433`: IPCA mensal (% a.m.)
+  - `432`: Meta Selic (% a.a.)
+- **Backfill histórico automático:** se o usuário possuir algum título de Renda Fixa com `applied_at` mais antigo que o início do cache (com margem de 7 dias), o serviço busca automaticamente a janela necessária (mínimo padrão de 3 anos).
+- Séries diárias (`12`, `11`, `432`) são divididas em blocos de até **730 dias** (~2 anos) para respeitar os limites da API SGS do Banco Central.
+
+---
+
+## Provedores Gratuitos e Cadeia de Fallback
+
+Todas as requisições externas possuem timeout de **8 segundos** (`AbortSignal.timeout(8_000)`) e nunca quebram a renderização em caso de falha — quando há cache anterior disponível, o ativo é marcado como `isStale: true` / `stale: true`.
+
+| Domínio | Provedor Primário | Fallback Automático | Observações do Código |
+| :--- | :--- | :--- | :--- |
+| **Ações/FIIs/ETFs/BDRs (BR & EUA)** | `yahoo-finance2` em lote único (`quote(symbols)`) | Chamadas individuais concorrentes em blocos de 5 | Evita que 1 ticker inválido invalide o lote inteiro |
+| **Câmbio (`USDBRL=X`)** | Yahoo Finance (`USDBRL=X`) | AwesomeAPI (`economia.awesomeapi.com.br/json/last/USD-BRL`) | Executado automaticamente quando `USDBRL=X` falha no lote do Yahoo |
+| **Criptoativos (`*USDT`)** | Binance Vision (`data-api.binance.vision/api/v3/ticker/24hr`) | 1. Par individual na Binance (se lote der HTTP 400)<br>2. CoinGecko (`api.coingecko.com/api/v3/simple/price`) | `USDTUSDT` vai direto para CoinGecko (`tether`); mapa local com 15 moedas (`BTC`, `ETH`, `SOL`, `BNB`, `XRP`, `ADA`, `DOGE`, `AVAX`, `LINK`, `USDT`, `USDC`, `LTC`, `DOT`, `MATIC`/`POL`) |
+| **Renda Fixa (Taxas)** | Banco Central do Brasil — API SGS | Preserva último cache em `macro_rates_cache` | Cálculo puro em `src/lib/market/fixed-income-calc.ts` (252 dias úteis) nunca produz `NaN`/`Infinity` |
+| **Proventos** | Yahoo Finance `chart(..., { events: "div" })` | Símbolos com falha retornam em `failedSymbols` | Busca últimos 90 dias em blocos de concorrência 3 (exclui `cripto`) |
+
+---
+
+## Normalização de Símbolos (`src/lib/market/symbols.ts`)
+
+| Classe (`AssetClass`) | Exemplo Digitado | `ticker` Salvo | `quoteSymbol` | Moeda Base |
+| :--- | :--- | :--- | :--- | :---: |
+| `acao_br`, `fii`, `etf_br`, `bdr` | `petr4` ou `HGLG11.SA` | `PETR4` / `HGLG11` | `PETR4.SA` / `HGLG11.SA` | `BRL` |
+| `stock_us`, `etf_us` | `brk.b` / `voo` | `BRK.B` / `VOO` | `BRK-B` / `VOO` | `USD` |
+| `cripto` | `btc`, `BTC-USD`, `BTC/USDT` | `BTC` | `BTCUSDT` | `USD` |
+
+---
+
+## Motor de Cálculo de Renda Fixa (`src/lib/market/fixed-income-calc.ts`)
+
+- **Base anual:** `252` dias úteis (`BUSINESS_DAYS_PER_YEAR`).
+- **Títulos resgatados (`status === "redeemed"`):** retornam `redeemed_amount` fixo com rendimento diário zerado.
+- **Títulos vencidos:** o cálculo é limitado automaticamente à `maturity_date` caso ela seja anterior à data atual (`America/Sao_Paulo`).
+- **Indexadores:**
+  - `cdi`: acumulação diária da série `12` multiplicada por `rate / 100`.
+  - `selic`: acumulação diária da série `11` multiplicada por `rate / 100`, com fallback para a série `432` (Meta Selic anual convertida para equivalente diário em base 252).
+  - `prefixado`: fator diário `(1 + rate / 100)^(1/252)` aplicado sobre os dias úteis do período.
+  - `ipca`: fator prefixado `(1 + rate / 100)^(1/252)` combinado com a variação pro-rata mensal da série `433` (IPCA).

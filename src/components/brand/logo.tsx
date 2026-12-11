@@ -1,17 +1,19 @@
 import { cn } from "@/lib/utils";
 
-/** Monograma geométrico "L" — mesma construção dos ícones do PWA. */
+/** Monograma oficial "L" — espelha public/icons/icon.svg. Cores fixas (marca). */
 export function LogoMark({ className }: { className?: string }) {
   return (
     <svg
       viewBox="0 0 512 512"
       aria-hidden="true"
-      className={cn("size-7 shrink-0 rounded-[7px]", className)}
+      className={cn(
+        "size-7 shrink-0 rounded-[7px] ring-1 ring-inset ring-transparent dark:ring-white/15",
+        className,
+      )}
     >
-      <rect width="512" height="512" className="fill-foreground" />
-      <rect x="128" y="120" width="64" height="272" className="fill-background" />
-      <rect x="128" y="328" width="176" height="64" className="fill-background" />
-      <rect x="320" y="328" width="64" height="64" className="fill-gain" />
+      <rect width="512" height="512" fill="#09090B" />
+      <path fill="#FAFAFA" d="M144 152L184 112H224V320H384V360L344 400H144Z" />
+      <rect x="240" y="248" width="56" height="56" fill="#10B981" />
     </svg>
   );
 }
