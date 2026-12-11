@@ -11,7 +11,10 @@ import { useState } from "react";
 
 import { AllocationCard } from "@/components/overview/allocation-card";
 import { TopPositionsCard } from "@/components/overview/top-positions-card";
-import { AddAssetDialog } from "@/components/portfolio/add-asset-dialog";
+import {
+  AddAssetDialog,
+  type VariableTransactionPreset,
+} from "@/components/portfolio/add-asset-dialog";
 import { QuoteStatusInline } from "@/components/portfolio/quote-status-inline";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -20,29 +23,45 @@ import { EmptyState } from "@/components/ui-lastro/empty-state";
 import { Money, Percent } from "@/components/ui-lastro/money";
 import { formatBRL } from "@/lib/format";
 import type { AllocationTargetsMap } from "@/lib/portfolio/allocation-targets";
-import type { PortfolioSnapshot } from "@/lib/portfolio/types";
+import type {
+  PortfolioClassKey,
+  PortfolioSnapshot,
+} from "@/lib/portfolio/types";
+import type { AllocationPresetId } from "@/types/database";
 
 export function OverviewView({
   snapshot,
   monthDividendsBrl,
   pendingDividendsCount,
   allocationTargets = null,
+  allocationPreset = null,
 }: {
   snapshot: PortfolioSnapshot;
   monthDividendsBrl: number;
   pendingDividendsCount: number;
   allocationTargets?: AllocationTargetsMap | null;
+  allocationPreset?: AllocationPresetId | null;
 }) {
   const [isAddOpen, setIsAddOpen] = useState(false);
+  const [addDefaultTab, setAddDefaultTab] = useState<"rv" | "rf">("rv");
+  const [addVariablePreset, setAddVariablePreset] =
+    useState<VariableTransactionPreset | null>(null);
 
-  let variableCount = 0;
-  let fixedCount = 0;
-  for (const group of snapshot.groups) {
-    if (group.kind === "variable") {
-      variableCount += group.items.length;
+  function openDefaultAddDialog() {
+    setAddDefaultTab("rv");
+    setAddVariablePreset(null);
+    setIsAddOpen(true);
+  }
+
+  function handleQuickAddClass(assetClass: PortfolioClassKey) {
+    if (assetClass === "renda_fixa") {
+      setAddDefaultTab("rf");
+      setAddVariablePreset(null);
     } else {
-      fixedCount += group.items.length;
+      setAddDefaultTab("rv");
+      setAddVariablePreset({ assetClass });
     }
+    setIsAddOpen(true);
   }
 
   const isPortfolioEmpty =
@@ -87,7 +106,7 @@ export function OverviewView({
           </Button>
           <Button
             type="button"
-            onClick={() => setIsAddOpen(true)}
+            onClick={openDefaultAddDialog}
             className="flex-1 sm:flex-initial"
           >
             <Plus className="size-4" />
@@ -116,7 +135,7 @@ export function OverviewView({
           >
             <Button
               type="button"
-              onClick={() => setIsAddOpen(true)}
+              onClick={openDefaultAddDialog}
               className="mt-5"
             >
               <Plus className="size-4" />
@@ -166,16 +185,16 @@ export function OverviewView({
             </div>
           </Card>
 
-          {/* Grid de KPIs Secundários (3 cards) */}
+          {/* Grid de KPIs Secundários (2 cards lado a lado) */}
           <section
             aria-label="Indicadores secundários"
-            className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:gap-4"
+            className="grid grid-cols-2 gap-3 sm:gap-4"
           >
-            <Card className="gap-1.5 px-4 py-4 md:px-5 md:py-5">
+            <Card className="min-w-0 gap-1 px-3.5 py-3.5 sm:gap-1.5 sm:px-4 sm:py-4 md:px-5 md:py-5">
               <p className="truncate text-xs font-medium text-muted-foreground">
                 Total Investido
               </p>
-              <p className="truncate text-xl font-semibold tracking-tight md:text-2xl">
+              <p className="truncate text-lg font-semibold tracking-tight sm:text-xl md:text-2xl">
                 <Money value={snapshot.totalInvestedBrl} />
               </p>
               <p className="truncate text-xs text-muted-foreground">
@@ -183,13 +202,13 @@ export function OverviewView({
               </p>
             </Card>
 
-            <Card className="gap-1.5 px-4 py-4 md:px-5 md:py-5">
-              <div className="flex items-center justify-between gap-2">
+            <Card className="min-w-0 gap-1 px-3.5 py-3.5 sm:gap-1.5 sm:px-4 sm:py-4 md:px-5 md:py-5">
+              <div className="flex min-w-0 items-center justify-between gap-1.5">
                 <p className="truncate text-xs font-medium text-muted-foreground">
                   Proventos no Mês
                 </p>
                 {pendingDividendsCount > 0 && (
-                  <Link href="/proventos" prefetch={true}>
+                  <Link href="/proventos" prefetch={true} className="shrink-0">
                     <Badge
                       variant="outline"
                       className="h-4 border-gain/40 px-1.5 text-[10px] text-gain hover:bg-gain/10 font-numeric"
@@ -200,7 +219,7 @@ export function OverviewView({
                   </Link>
                 )}
               </div>
-              <p className="truncate text-xl font-semibold tracking-tight md:text-2xl">
+              <p className="truncate text-lg font-semibold tracking-tight sm:text-xl md:text-2xl">
                 <Money
                   value={monthDividendsBrl}
                   className={monthDividendsBrl > 0 ? "text-gain" : undefined}
@@ -212,29 +231,19 @@ export function OverviewView({
                 className="inline-flex items-center gap-1 truncate text-xs text-muted-foreground transition-colors hover:text-foreground"
               >
                 Ver proventos
-                <ArrowRight className="size-3" />
+                <ArrowRight className="size-3 shrink-0" />
               </Link>
-            </Card>
-
-            <Card className="col-span-2 gap-1.5 px-4 py-4 sm:col-span-1 md:px-5 md:py-5">
-              <p className="truncate text-xs font-medium text-muted-foreground">
-                Ativos em Custódia
-              </p>
-              <p className="truncate text-xl font-semibold tracking-tight md:text-2xl font-numeric">
-                {snapshot.totalAssetsCount}
-              </p>
-              <p className="truncate text-xs text-muted-foreground font-numeric">
-                {variableCount} RV · {fixedCount} RF
-              </p>
             </Card>
           </section>
 
-          {/* Alocação + Maiores Posições */}
+          {/* Estratégia Ativa / Alocação + Maiores Posições */}
           <div className="grid w-full min-w-0 max-w-full grid-cols-1 gap-6 lg:grid-cols-2">
             <div className="min-w-0">
               <AllocationCard
-                groups={snapshot.groups}
+                snapshot={snapshot}
                 allocationTargets={allocationTargets}
+                allocationPreset={allocationPreset}
+                onQuickAddClass={handleQuickAddClass}
               />
             </div>
             <div className="min-w-0">
@@ -244,7 +253,12 @@ export function OverviewView({
         </>
       )}
 
-      <AddAssetDialog open={isAddOpen} onOpenChange={setIsAddOpen} />
+      <AddAssetDialog
+        open={isAddOpen}
+        onOpenChange={setIsAddOpen}
+        defaultTab={addDefaultTab}
+        variablePreset={addVariablePreset}
+      />
     </div>
   );
 }

@@ -29,37 +29,32 @@ export default function VisaoGeralLoading() {
         </div>
       </Card>
 
-      {/* 3 KPIs Secundários */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:gap-4">
-        <Card className="gap-2 px-4 py-4 md:px-5 md:py-5">
-          <Skeleton className="h-3.5 w-24" />
-          <Skeleton className="h-7 w-32" />
-          <Skeleton className="h-3.5 w-28" />
+      {/* 2 KPIs Secundários */}
+      <div className="grid grid-cols-2 gap-3 sm:gap-4">
+        <Card className="min-w-0 gap-2 px-3.5 py-3.5 sm:px-4 sm:py-4 md:px-5 md:py-5">
+          <Skeleton className="h-3.5 w-24 max-w-full" />
+          <Skeleton className="h-7 w-28 max-w-full" />
+          <Skeleton className="h-3.5 w-24 max-w-full" />
         </Card>
-        <Card className="gap-2 px-4 py-4 md:px-5 md:py-5">
-          <Skeleton className="h-3.5 w-28" />
-          <Skeleton className="h-7 w-28" />
-          <Skeleton className="h-3.5 w-24" />
-        </Card>
-        <Card className="col-span-2 gap-2 px-4 py-4 sm:col-span-1 md:px-5 md:py-5">
-          <Skeleton className="h-3.5 w-28" />
-          <Skeleton className="h-7 w-16" />
-          <Skeleton className="h-3.5 w-24" />
+        <Card className="min-w-0 gap-2 px-3.5 py-3.5 sm:px-4 sm:py-4 md:px-5 md:py-5">
+          <Skeleton className="h-3.5 w-28 max-w-full" />
+          <Skeleton className="h-7 w-24 max-w-full" />
+          <Skeleton className="h-3.5 w-24 max-w-full" />
         </Card>
       </div>
 
-      {/* Alocação + Top posições */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      {/* Estratégia Ativa + Top posições */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <Card className="gap-4 p-4 md:p-5">
-          <div className="space-y-1">
-            <Skeleton className="h-4 w-36" />
-            <Skeleton className="h-3.5 w-48" />
+          <div className="flex items-center justify-between gap-2">
+            <Skeleton className="h-4 w-44" />
+            <Skeleton className="h-4 w-24" />
           </div>
-          <Skeleton className="h-3 w-full rounded-full" />
           <div className="space-y-2">
-            <Skeleton className="h-9 w-full rounded-md" />
-            <Skeleton className="h-9 w-full rounded-md" />
-            <Skeleton className="h-9 w-full rounded-md" />
+            <Skeleton className="h-12 w-full rounded-md" />
+            <Skeleton className="h-12 w-full rounded-md" />
+            <Skeleton className="h-12 w-full rounded-md" />
+            <Skeleton className="h-12 w-full rounded-md" />
           </div>
         </Card>
 

@@ -7,7 +7,7 @@ import { toast } from "sonner";
 
 import { AddDividendDialog } from "@/components/dividends/add-dividend-dialog";
 import { ConfirmedDividendsList } from "@/components/dividends/confirmed-dividends-list";
-import { DividendsBarChart } from "@/components/dividends/dividends-bar-chart";
+import { DividendsMonthlyTable } from "@/components/dividends/dividends-monthly-table";
 import { DividendsRankingCard } from "@/components/dividends/dividends-ranking-card";
 import { PendingDividendsQueue } from "@/components/dividends/pending-dividends-queue";
 import { Button } from "@/components/ui/button";
@@ -190,8 +190,11 @@ export function DividendsView({ overview }: { overview: DividendsOverview }) {
       {/* Fila de confirmação rápida (sempre no topo quando houver pendentes) */}
       <PendingDividendsQueue items={overview.pendingQueue} />
 
-      {/* Gráfico mensal de barras (últimos 12 meses) */}
-      <DividendsBarChart series={overview.monthlySeries} />
+      {/* Resumo mensal tabular (últimos 12 meses) */}
+      <DividendsMonthlyTable
+        series={overview.monthlySeries}
+        total12mBrl={overview.last12MonthsTotalBrl}
+      />
 
       {/* Ranking tabular de pagadores por ativo */}
       <DividendsRankingCard ranking={overview.assetRanking} />

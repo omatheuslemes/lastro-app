@@ -423,3 +423,195 @@ export function calculateRebalancePlan(
     rows,
   };
 }
+
+export type StrategyGapStatus =
+  | "empty"
+  | "underweight"
+  | "on_target"
+  | "overweight"
+  | "outside";
+
+export interface StrategyGapRow {
+  assetClass: PortfolioClassKey;
+  label: string;
+  currentValueBrl: number;
+  currentPct: number;
+  targetPct: number;
+  deviationPct: number;
+  missingBrl: number;
+  status: StrategyGapStatus;
+}
+
+export interface StrategyGapResult {
+  totalPatrimonyBrl: number;
+  balancedTotalBrl: number;
+  totalMissingBrl: number;
+  rows: StrategyGapRow[];
+}
+
+function getStrategyGapPriority(status: StrategyGapStatus): number {
+  switch (status) {
+    case "underweight":
+    case "empty":
+      return 0;
+    case "on_target":
+    case "overweight":
+      return 1;
+    case "outside":
+      return 2;
+  }
+}
+
+/**
+ * Calcula o gap da estratégia ativa **sem vender ativos**:
+ * determina o patrimônio total necessário (`balancedTotalBrl`) para que todas
+ * as classes com meta > 0 atinjam seus percentuais-alvo apenas via aportes,
+ * retornando o valor faltante (`missingBrl`) e o status de cada classe.
+ */
+export function calculateStrategyGap(
+  snapshot: RebalanceSnapshotInput,
+  targets: Partial<Record<PortfolioClassKey, number>> | Record<string, number>,
+): StrategyGapResult {
+  const safePatrimony = safeNonNegative(snapshot?.totalPatrimonyBrl);
+
+  if (safePatrimony <= 0) {
+    const emptyRows: StrategyGapRow[] = [];
+
+    for (const classKey of PORTFOLIO_CLASS_ORDER) {
+      const targetPct = roundPct(safeNonNegative(targets?.[classKey]));
+      if (targetPct <= 0) continue;
+
+      emptyRows.push({
+        assetClass: classKey,
+        label: ASSET_CLASS_META[classKey].label,
+        currentValueBrl: 0,
+        currentPct: 0,
+        targetPct,
+        deviationPct: normalizeZero(-targetPct),
+        missingBrl: 0,
+        status: "empty",
+      });
+    }
+
+    emptyRows.sort((a, b) => {
+      if (a.deviationPct !== b.deviationPct) {
+        return a.deviationPct - b.deviationPct;
+      }
+      return (
+        PORTFOLIO_CLASS_ORDER.indexOf(a.assetClass) -
+        PORTFOLIO_CLASS_ORDER.indexOf(b.assetClass)
+      );
+    });
+
+    return {
+      totalPatrimonyBrl: 0,
+      balancedTotalBrl: 0,
+      totalMissingBrl: 0,
+      rows: emptyRows,
+    };
+  }
+
+  const currentByClass = new Map<PortfolioClassKey, number>();
+  for (const group of snapshot?.groups ?? []) {
+    const prev = currentByClass.get(group.assetClass) ?? 0;
+    currentByClass.set(
+      group.assetClass,
+      prev + safeNonNegative(group.totalValueBrl),
+    );
+  }
+
+  let rawBalancedTotalBrl = safePatrimony;
+  for (const classKey of PORTFOLIO_CLASS_ORDER) {
+    const targetPct = safeNonNegative(targets?.[classKey]);
+    if (targetPct <= 0) continue;
+
+    const currentValueBrl = currentByClass.get(classKey) ?? 0;
+    const impliedTotal = currentValueBrl / (targetPct / 100);
+    if (Number.isFinite(impliedTotal) && impliedTotal > rawBalancedTotalBrl) {
+      rawBalancedTotalBrl = impliedTotal;
+    }
+  }
+
+  const rows: StrategyGapRow[] = [];
+  let rawTotalMissingBrl = 0;
+
+  for (const classKey of PORTFOLIO_CLASS_ORDER) {
+    const currentValueBrl = currentByClass.get(classKey) ?? 0;
+    const targetPct = safeNonNegative(targets?.[classKey]);
+
+    if (targetPct <= 0 && currentValueBrl <= 0) {
+      continue;
+    }
+
+    const rawCurrentPct = (currentValueBrl / safePatrimony) * 100;
+    const rawDeviationPct = rawCurrentPct - targetPct;
+    const missingBrl =
+      targetPct > 0
+        ? Math.max(
+            0,
+            roundCurrency(rawBalancedTotalBrl * (targetPct / 100) - currentValueBrl),
+          )
+        : 0;
+
+    let status: StrategyGapStatus;
+    if (targetPct === 0 && currentValueBrl > 0) {
+      status = "outside";
+    } else if (missingBrl >= 1 || rawDeviationPct <= -0.5) {
+      status = "underweight";
+    } else if (rawDeviationPct >= 0.5) {
+      status = "overweight";
+    } else {
+      status = "on_target";
+    }
+
+    rawTotalMissingBrl += missingBrl;
+
+    rows.push({
+      assetClass: classKey,
+      label: ASSET_CLASS_META[classKey].label,
+      currentValueBrl: roundCurrency(currentValueBrl),
+      currentPct: roundPct(rawCurrentPct),
+      targetPct: roundPct(targetPct),
+      deviationPct: roundPct(rawDeviationPct),
+      missingBrl,
+      status,
+    });
+  }
+
+  rows.sort((a, b) => {
+    const prioA = getStrategyGapPriority(a.status);
+    const prioB = getStrategyGapPriority(b.status);
+    if (prioA !== prioB) {
+      return prioA - prioB;
+    }
+
+    if (prioA === 0) {
+      if (b.missingBrl !== a.missingBrl) {
+        return b.missingBrl - a.missingBrl;
+      }
+      if (a.deviationPct !== b.deviationPct) {
+        return a.deviationPct - b.deviationPct;
+      }
+    } else if (prioA === 1) {
+      if (b.targetPct !== a.targetPct) {
+        return b.targetPct - a.targetPct;
+      }
+    } else {
+      if (b.currentValueBrl !== a.currentValueBrl) {
+        return b.currentValueBrl - a.currentValueBrl;
+      }
+    }
+
+    return (
+      PORTFOLIO_CLASS_ORDER.indexOf(a.assetClass) -
+      PORTFOLIO_CLASS_ORDER.indexOf(b.assetClass)
+    );
+  });
+
+  return {
+    totalPatrimonyBrl: roundCurrency(safePatrimony),
+    balancedTotalBrl: roundCurrency(rawBalancedTotalBrl),
+    totalMissingBrl: roundCurrency(rawTotalMissingBrl),
+    rows,
+  };
+}

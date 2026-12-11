@@ -29,6 +29,7 @@ export default async function VisaoGeralPage() {
         monthDividendsBrl={dividendsOverview.monthTotalBrl}
         pendingDividendsCount={dividendsOverview.pendingQueue.length}
         allocationTargets={allocationSettings.targets}
+        allocationPreset={allocationSettings.preset}
       />
     </>
   );

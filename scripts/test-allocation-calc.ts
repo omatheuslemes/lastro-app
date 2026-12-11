@@ -64,6 +64,7 @@ const {
   ALLOCATION_PRESETS,
   ALLOCATION_PRESET_LIST,
   calculateRebalancePlan,
+  calculateStrategyGap,
   parseStoredAllocationTargets,
   validateAllocationTargets,
 } = await import("../src/lib/portfolio/allocation-targets");
@@ -480,6 +481,159 @@ function assertPlanFinite(
   assert.equal(emptyCustodyAnalytics.portfolioYoC12m, null);
 }
 
+// ---------------------------------------------------------------------------
+// 6. Motor de Gap da Estratégia (calculateStrategyGap)
+// ---------------------------------------------------------------------------
+{
+  function assertGapFinite(
+    gap: ReturnType<typeof calculateStrategyGap>,
+    label: string,
+  ) {
+    for (const key of [
+      "totalPatrimonyBrl",
+      "balancedTotalBrl",
+      "totalMissingBrl",
+    ] as const) {
+      assert.equal(
+        Number.isFinite(gap[key]),
+        true,
+        `[${label}] Campo '${key}' não é finito: ${String(gap[key])}`,
+      );
+    }
+
+    for (const row of gap.rows) {
+      for (const key of [
+        "currentValueBrl",
+        "currentPct",
+        "targetPct",
+        "deviationPct",
+        "missingBrl",
+      ] as const) {
+        assert.equal(
+          Number.isFinite(row[key]),
+          true,
+          `[${label}:${row.assetClass}] Campo '${key}' não é finito: ${String(row[key])}`,
+        );
+      }
+    }
+  }
+
+  // 6a. Carteira vazia (totalPatrimonyBrl === 0)
+  const emptyGap = calculateStrategyGap(
+    { totalPatrimonyBrl: 0, groups: [] },
+    ALLOCATION_PRESETS.renda_br.targets,
+  );
+  assertGapFinite(emptyGap, "Gap carteira vazia");
+  assert.equal(emptyGap.balancedTotalBrl, 0);
+  assert.equal(emptyGap.totalMissingBrl, 0);
+  assert.equal(emptyGap.rows.length, 4); // acao_br 45, fii 30, renda_fixa 15, etf_us 10
+  assert.deepEqual(
+    emptyGap.rows.map((r) => r.assetClass),
+    ["acao_br", "fii", "renda_fixa", "etf_us"],
+  );
+  for (const row of emptyGap.rows) {
+    assert.equal(row.currentValueBrl, 0);
+    assert.equal(row.currentPct, 0);
+    assert.equal(row.deviationPct, -row.targetPct);
+    assert.equal(row.missingBrl, 0);
+    assert.equal(row.status, "empty");
+  }
+
+  // 6b. 1 classe acima da meta (R$ 1.000 em Ações BR com meta 45%) e 3 zeradas (FIIs 30%, RF 15%, ETFs EUA 10%)
+  const singleClassSnapshot = {
+    totalPatrimonyBrl: 1_000,
+    groups: [
+      {
+        kind: "variable" as const,
+        assetClass: "acao_br" as const,
+        label: "Ações BR",
+        totalValueBrl: 1_000,
+        totalInvestedBrl: 1_000,
+        totalGainBrl: 0,
+        totalGainPercent: 0,
+        allocationPercent: 100,
+        items: [],
+      },
+    ],
+  };
+
+  const singleClassGap = calculateStrategyGap(
+    singleClassSnapshot,
+    ALLOCATION_PRESETS.renda_br.targets,
+  );
+  assertGapFinite(singleClassGap, "Gap 1 classe acima + 3 zeradas");
+  assert.equal(singleClassGap.balancedTotalBrl, 2222.22);
+  assert.equal(singleClassGap.totalMissingBrl, 1222.22);
+
+  // Ordenação: underweight por missingBrl desc (FIIs > RF > ETFs EUA), depois overweight (Ações BR)
+  assert.deepEqual(
+    singleClassGap.rows.map((r) => r.assetClass),
+    ["fii", "renda_fixa", "etf_us", "acao_br"],
+  );
+
+  const fiiGap = singleClassGap.rows.find((r) => r.assetClass === "fii");
+  const rfGap = singleClassGap.rows.find((r) => r.assetClass === "renda_fixa");
+  const etfUsGap = singleClassGap.rows.find((r) => r.assetClass === "etf_us");
+  const acaoGap = singleClassGap.rows.find((r) => r.assetClass === "acao_br");
+
+  assert.ok(fiiGap && rfGap && etfUsGap && acaoGap);
+  assert.equal(fiiGap.missingBrl, 666.67);
+  assert.equal(fiiGap.status, "underweight");
+  assert.equal(rfGap.missingBrl, 333.33);
+  assert.equal(rfGap.status, "underweight");
+  assert.equal(etfUsGap.missingBrl, 222.22);
+  assert.equal(etfUsGap.status, "underweight");
+  assert.equal(acaoGap.missingBrl, 0);
+  assert.equal(acaoGap.status, "overweight");
+  assert.equal(acaoGap.deviationPct, 55);
+
+  // 6c. Carteira com saldo em classe fora da meta (targetPct === 0) => zero NaN/Infinity e status 'outside' no fim
+  const outsideTargetSnapshot = {
+    totalPatrimonyBrl: 1_500,
+    groups: [
+      {
+        kind: "variable" as const,
+        assetClass: "acao_br" as const,
+        label: "Ações BR",
+        totalValueBrl: 1_000,
+        totalInvestedBrl: 1_000,
+        totalGainBrl: 0,
+        totalGainPercent: 0,
+        allocationPercent: 66.67,
+        items: [],
+      },
+      {
+        kind: "variable" as const,
+        assetClass: "cripto" as const,
+        label: "Cripto",
+        totalValueBrl: 500,
+        totalInvestedBrl: 500,
+        totalGainBrl: 0,
+        totalGainPercent: 0,
+        allocationPercent: 33.33,
+        items: [],
+      },
+    ],
+  };
+
+  const outsideGap = calculateStrategyGap(
+    outsideTargetSnapshot,
+    ALLOCATION_PRESETS.renda_br.targets,
+  );
+  assertGapFinite(outsideGap, "Gap com classe fora da meta");
+
+  const criptoRow = outsideGap.rows.find((r) => r.assetClass === "cripto");
+  assert.ok(criptoRow);
+  assert.equal(criptoRow.targetPct, 0);
+  assert.equal(criptoRow.missingBrl, 0);
+  assert.equal(criptoRow.status, "outside");
+  // Classe fora da meta deve aparecer por último na ordenação
+  assert.equal(
+    outsideGap.rows[outsideGap.rows.length - 1]?.assetClass,
+    "cripto",
+  );
+}
+
 console.log(
-  "OK: todos os testes de metas, rebalanceamento (centavos exatos) e Proventos v2 (YoC 12m + ranking) passaram!",
+  "OK: todos os testes de metas, rebalanceamento (centavos exatos), strategy gap e Proventos v2 passaram!",
 );
