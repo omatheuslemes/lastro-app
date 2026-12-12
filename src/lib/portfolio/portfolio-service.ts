@@ -13,6 +13,7 @@ import {
   inferFixedIncomeType,
   PORTFOLIO_CLASS_ORDER,
   type FixedIncomePosition,
+  type PortfolioClassKey,
   type PortfolioGroup,
   type PortfolioSnapshot,
   type VariableAssetPosition,
@@ -54,6 +55,8 @@ type FixedIncomeSnapshotRow = Pick<
   | "invested_amount"
   | "applied_at"
   | "maturity_at"
+  | "is_tax_exempt"
+  | "is_emergency_fund"
   | "status"
   | "redeemed_amount"
   | "redeemed_at"
@@ -193,7 +196,7 @@ export async function getPortfolioSnapshot(userId: string): Promise<PortfolioSna
     supabase
       .from("fixed_income_assets")
       .select(
-        "id, name, issuer, indexer, rate, invested_amount, applied_at, maturity_at, status, redeemed_amount, redeemed_at, notes",
+        "id, name, issuer, indexer, rate, invested_amount, applied_at, maturity_at, is_tax_exempt, is_emergency_fund, status, redeemed_amount, redeemed_at, notes",
       )
       .eq("user_id", userId)
       .eq("status", "active")
@@ -370,6 +373,8 @@ export async function getPortfolioSnapshot(userId: string): Promise<PortfolioSna
   const fixedPositions: FixedIncomePosition[] = fixedAssets.map((asset) => {
     const investedAmount = Math.max(0, safeFinite(asset.invested_amount, 0));
     const rate = safeFinite(asset.rate, 0);
+    const isTaxExempt = Boolean(asset.is_tax_exempt);
+    const isEmergencyFund = Boolean(asset.is_emergency_fund);
     const calc = calculateFixedIncomePosition(
       {
         indexer: asset.indexer,
@@ -377,6 +382,8 @@ export async function getPortfolioSnapshot(userId: string): Promise<PortfolioSna
         invested_amount: investedAmount,
         applied_at: asset.applied_at,
         maturity_at: asset.maturity_at,
+        is_tax_exempt: isTaxExempt,
+        is_emergency_fund: isEmergencyFund,
         status: asset.status,
         redeemed_amount: asset.redeemed_amount,
         redeemed_at: asset.redeemed_at,
@@ -396,35 +403,80 @@ export async function getPortfolioSnapshot(userId: string): Promise<PortfolioSna
       investedAmount,
       appliedAt: asset.applied_at,
       maturityDate: asset.maturity_at,
+      isTaxExempt,
+      isEmergencyFund,
       status: asset.status,
       notes: asset.notes,
       grossBalance: calc.grossBalance,
+      grossAmount: calc.grossAmount,
+      grossYield: calc.grossYield,
+      elapsedDays: calc.elapsedDays,
+      iofRate: calc.iofRate,
+      iofAmount: calc.iofAmount,
+      irRate: calc.irRate,
+      irAmount: calc.irAmount,
+      totalTaxAmount: calc.totalTaxAmount,
+      netAmount: calc.netAmount,
+      netYield: calc.netYield,
+      netGainPercent: calc.netGainPercent,
       totalGain: calc.totalGain,
       totalGainPercent: calc.totalGainPercent,
       dailyGain: calc.dailyGain,
       dailyGainPercent: calc.dailyGainPercent,
       usedRatesUntil: calc.usedRatesUntil,
+      daysToMaturity: calc.daysToMaturity,
+      maturityStatus: calc.maturityStatus,
     };
   });
 
-  // Consolida totais gerais em BRL.
+  // Consolida totais gerais em BRL (RF considerada pelo valor líquido estimado).
   let totalPatrimonyBrl = 0;
   let totalInvestedBrl = 0;
   let totalDayChangeBrl = 0;
+  let totalFixedIncomeGrossBrl = 0;
+  let totalFixedIncomeNetBrl = 0;
+  let emergencyFundGrossBrl = 0;
+  let emergencyFundNetBrl = 0;
 
-  for (const positions of variableByClass.values()) {
+  const strategyClassTotals: Record<PortfolioClassKey, number> = {
+    acao_br: 0,
+    fii: 0,
+    etf_br: 0,
+    bdr: 0,
+    stock_us: 0,
+    etf_us: 0,
+    cripto: 0,
+    renda_fixa: 0,
+  };
+
+  for (const [assetClass, positions] of variableByClass.entries()) {
+    let classSum = 0;
     for (const item of positions) {
       totalPatrimonyBrl += item.currentValueBrl;
       totalInvestedBrl += item.totalInvestedBrl;
       totalDayChangeBrl += item.dayChangeBrl;
+      classSum += item.currentValueBrl;
     }
+    strategyClassTotals[assetClass] = classSum;
   }
 
   for (const item of fixedPositions) {
-    totalPatrimonyBrl += item.grossBalance;
+    totalPatrimonyBrl += item.netAmount;
     totalInvestedBrl += item.investedAmount;
     totalDayChangeBrl += item.dailyGain;
+    totalFixedIncomeGrossBrl += item.grossAmount;
+    totalFixedIncomeNetBrl += item.netAmount;
+
+    if (item.isEmergencyFund) {
+      emergencyFundGrossBrl += item.grossAmount;
+      emergencyFundNetBrl += item.netAmount;
+    } else {
+      strategyClassTotals.renda_fixa += item.netAmount;
+    }
   }
+
+  const emergencyFundBrl = emergencyFundNetBrl;
+  const strategyPatrimonyBrl = Math.max(0, totalPatrimonyBrl - emergencyFundBrl);
 
   const totalGainBrl = totalPatrimonyBrl - totalInvestedBrl;
   const totalGainPercent =
@@ -434,15 +486,15 @@ export async function getPortfolioSnapshot(userId: string): Promise<PortfolioSna
   const totalDayChangePercent =
     previousPatrimonyBrl > 0 ? (totalDayChangeBrl / previousPatrimonyBrl) * 100 : 0;
 
-  // Monta os grupos na ordem canônica, ordenando itens por valor atual decrescente.
+  // Monta os grupos na ordem canônica, ordenando itens por valor líquido/atual decrescente.
   const groups: PortfolioGroup[] = [];
 
   for (const classKey of PORTFOLIO_CLASS_ORDER) {
     if (classKey === "renda_fixa") {
       if (fixedPositions.length === 0) continue;
 
-      const sortedFixed = [...fixedPositions].sort((a, b) => b.grossBalance - a.grossBalance);
-      const groupValue = sortedFixed.reduce((sum, item) => sum + item.grossBalance, 0);
+      const sortedFixed = [...fixedPositions].sort((a, b) => b.netAmount - a.netAmount);
+      const groupValue = sortedFixed.reduce((sum, item) => sum + item.netAmount, 0);
       const groupInvested = sortedFixed.reduce((sum, item) => sum + item.investedAmount, 0);
       const groupGain = groupValue - groupInvested;
       const groupGainPercent = groupInvested > 0 ? (groupGain / groupInvested) * 100 : 0;
@@ -494,6 +546,13 @@ export async function getPortfolioSnapshot(userId: string): Promise<PortfolioSna
     totalGainPercent,
     totalDayChangeBrl,
     totalDayChangePercent,
+    totalFixedIncomeGrossBrl,
+    totalFixedIncomeNetBrl,
+    emergencyFundBrl,
+    emergencyFundGrossBrl,
+    emergencyFundNetBrl,
+    strategyPatrimonyBrl,
+    strategyClassTotals,
     usdBrlRate,
     usdBrlUpdatedAt,
     missingFxRate,

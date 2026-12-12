@@ -141,7 +141,7 @@ Sincroniza as séries oficiais do Banco Central do Brasil (SGS `12`, `11`, `433`
 Busca eventos de dividendos nos últimos **90 dias** no Yahoo Finance para todos os ativos de Renda Variável do usuário que possuam transações (excluindo `cripto`), calcula a quantidade em custódia na `ex_date` e insere novos eventos na tabela `dividends` com status `pending_confirmation`.
 
 - **Corpo da requisição:** nenhum.
-- **Idempotência:** utiliza `externalKey` (`<QUOTE_SYMBOL>:<EX_DATE>:<AMOUNT_6_DECIMALS>`) armazenada no envelope `__lastro_v1__` para não duplicar eventos já pendentes, confirmados ou descartados.
+- **Idempotência:** utiliza a coluna nativa `dividends.external_key` (`<QUOTE_SYMBOL>:<EX_DATE>:<AMOUNT_6_DECIMALS>`) para não duplicar eventos já pendentes, confirmados ou descartados.
 - **Concorrência:** consulta o Yahoo em blocos de até **3** ativos por vez.
 - **Revalidação:** quando `newPendingCount > 0`, executa `revalidatePath("/proventos")` e `revalidatePath("/")`.
 
@@ -183,6 +183,54 @@ Exporta dados da carteira do usuário autenticado em formato CSV padrão brasile
 
 ---
 
+## 6. `GET /api/quotes/search`
+
+Executa busca híbrida de tickers para o componente [`TickerCombobox`](../src/components/portfolio/ticker-combobox.tsx), combinando o catálogo local instantâneo (**228 ativos** BR/EUA/Cripto em [`src/lib/market/ticker-catalog.ts`](../src/lib/market/ticker-catalog.ts)) com resultados ao vivo do Yahoo Finance ou da Binance Vision, limitando a resposta a até **24** itens sem duplicatas.
+
+### Parâmetros de Query
+
+| Parâmetro | Obrigatório | Regra / Valores | Padrão |
+| :--- | :---: | :--- | :--- |
+| `assetClass` | Sim | `acao_br`, `fii`, `etf_br`, `bdr`, `stock_us`, `etf_us`, `cripto` | — |
+| `q` | Não | Termo de busca (código ou nome, máximo de 48 caracteres). Se vazio, retorna apenas sugestões do catálogo local. | `""` |
+
+### Estratégia de Busca Remota (quando `q` não é vazio)
+
+- **Classes tradicionais (`acao_br`, `fii`, `etf_br`, `bdr`, `stock_us`, `etf_us`):** consulta `searchYahooTickers()` (`yahoo-finance2` `search` com `quotesCount: 12` e timeout de **4 segundos**), filtrando estritamente os símbolos coerentes com `assetClass`.
+- **Criptoativos (`cripto`):** consulta `https://data-api.binance.vision/api/v3/ticker/price` (timeout de **4 segundos**) mantendo os pares `*USDT` em **cache de memória no servidor por 1 hora**, filtrando tokens alavancados (`UP`, `DOWN`, `BULL`, `BEAR`) e retornando até **16** matches remotos.
+- **Fallback silencioso:** em caso de lentidão ou erro externo, retorna apenas as correspondências locais (ou `{"items": []}` com `200 OK`) para não interromper a digitação na UI.
+
+### Exemplo de Requisição
+
+```bash
+curl -s "http://localhost:3000/api/quotes/search?q=petr&assetClass=acao_br" \
+  -H "Cookie: sb-...=..."
+```
+
+### Respostas
+
+- **`200 OK`:**
+  ```json
+  {
+    "items": [
+      {
+        "ticker": "PETR4",
+        "name": "Petrobras PN",
+        "assetClass": "acao_br"
+      },
+      {
+        "ticker": "PETR3",
+        "name": "Petrobras ON",
+        "assetClass": "acao_br"
+      }
+    ]
+  }
+  ```
+- **`400 Bad Request`:** `assetClass` ausente ou inválido (`{"error": "Informe um 'assetClass' válido."}`).
+- **`401 Unauthorized`:** usuário não autenticado.
+
+---
+
 ## Server Actions (`src/app/actions/`)
 
 Mutações disparadas diretamente por formulários e diálogos da interface utilizam Next.js Server Actions:
@@ -192,3 +240,4 @@ Mutações disparadas diretamente por formulários e diálogos da interface util
 | `src/app/actions/auth.ts` | `signIn`, `signUp`, `signOut`, `saveThemePreference`, `saveHideBalancesPreference` |
 | `src/app/actions/portfolio.ts` | `recordVariableTransaction`, `deleteVariableTransaction`, `getAssetTransactions`, `createFixedIncomeAsset`, `updateFixedIncomeAsset`, `redeemFixedIncomeAsset`, `deleteFixedIncomeAsset` |
 | `src/app/actions/dividends.ts` | `createManualDividend`, `confirmPendingDividend`, `dismissPendingDividend`, `deleteDividend` |
+| `src/app/actions/allocation.ts` | `saveAllocationPlan` *(valida as 8 classes com inteiros somando 100%, salva `allocation_preset` e `allocation_targets` em `user_settings` e revalida `/carteira` e `/`)* |

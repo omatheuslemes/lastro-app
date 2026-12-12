@@ -1,5 +1,7 @@
 import type { AssetClass, Currency } from "@/types/database";
 
+import type { MagicNumberRow } from "./magic-number";
+
 export type DividendStatus = "pending_confirmation" | "confirmed" | "dismissed";
 
 export type DividendSource = "auto" | "manual";
@@ -96,12 +98,15 @@ export interface DividendsOverview {
   yearTotalBrl: number;
   last12MonthsTotalBrl: number;
   monthlyAverage12mBrl: number;
+  monthlyIncomeGoal: number | null;
   eligibleInvestedBrl: number;
   portfolioYoC12m: number | null;
   assetRanking: DividendAssetRankingByPeriod;
+  magicNumbers: MagicNumberRow[];
   monthlySeries: MonthlyDividendPoint[];
   usdBrlRate: number | null;
   missingFxRate: boolean;
+  missingAssetQuotes: boolean;
   assetOptions: DividendAssetOption[];
 }
 

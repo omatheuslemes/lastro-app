@@ -170,15 +170,25 @@ export function AllocationCard({
           })}
         </div>
 
-        {/* Rodapé compacto quando há valor faltante para equilibrar sem vender */}
-        {gap.totalMissingBrl > 0 && (
-          <div className="flex min-w-0 items-center justify-between gap-2 border-t pt-3 text-xs">
-            <span className="truncate text-muted-foreground">
-              Para equilibrar sem vender
-            </span>
-            <span className="shrink-0 font-semibold text-foreground font-numeric">
-              <Money value={gap.totalMissingBrl} />
-            </span>
+        {/* Rodapé compacto quando há valor faltante ou Reserva de Emergência excluída */}
+        {(gap.totalMissingBrl > 0 || snapshot.emergencyFundBrl > 0) && (
+          <div className="min-w-0 space-y-1.5 border-t pt-3 text-xs">
+            {gap.totalMissingBrl > 0 && (
+              <div className="flex min-w-0 items-center justify-between gap-2">
+                <span className="truncate text-muted-foreground">
+                  Para equilibrar sem vender
+                </span>
+                <span className="shrink-0 font-semibold text-foreground font-numeric">
+                  <Money value={gap.totalMissingBrl} />
+                </span>
+              </div>
+            )}
+            {snapshot.emergencyFundBrl > 0 && (
+              <p className="truncate text-[11px] text-muted-foreground">
+                Reserva de Emergência (
+                <Money value={snapshot.emergencyFundBrl} />) excluída das metas
+              </p>
+            )}
           </div>
         )}
       </Card>

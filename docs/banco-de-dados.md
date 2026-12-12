@@ -5,7 +5,7 @@
 O Lastro utiliza o **PostgreSQL** gerenciado pelo **Supabase**. Toda a tipagem TypeScript das tabelas, colunas opcionais em `INSERT` e domínios está centralizada em [`src/types/database.ts`](../src/types/database.ts).
 
 > [!NOTE]
-> O DDL oficial (tabelas, índices, trigger de preço médio, `updated_at`, `on_auth_user_created` e políticas RLS) está versionado em [`supabase/schema.sql`](../supabase/schema.sql) e é idempotente: pode ser reexecutado no SQL Editor do Supabase. Ele reflete os tipos em [`src/types/database.ts`](../src/types/database.ts) e o uso nas Server Actions e Route Handlers. Os domínios (enums) são `text` + `CHECK`, não tipos `ENUM` do Postgres.
+> O DDL oficial (extensão `pgcrypto`, 9 tipos `ENUM` nativos, tabelas, índices, trigger de preço médio e `total_invested`, triggers de `updated_at`, `on_auth_user_created`, políticas RLS e privilégios `GRANT`/`REVOKE`) está versionado em [`supabase/schema.sql`](../supabase/schema.sql) e é **idempotente** — pode ser reexecutado no SQL Editor do Supabase sem erro nem perda de dados. Para ambientes criados antes do schema consolidado, há também a migração de privilégios em [`supabase/migrations/20261211_fix_grants.sql`](../supabase/migrations/20261211_fix_grants.sql).
 
 ---
 
@@ -15,9 +15,11 @@ O Lastro utiliza o **PostgreSQL** gerenciado pelo **Supabase**. Toda a tipagem T
 erDiagram
     user_settings {
         uuid user_id PK
-        text theme
+        theme_preference theme
         boolean hide_balances
         timestamptz last_manual_sync
+        text allocation_preset
+        jsonb allocation_targets
         timestamptz created_at
         timestamptz updated_at
     }
@@ -28,11 +30,11 @@ erDiagram
         text ticker
         text quote_symbol
         text name
-        text asset_class
-        text currency
+        asset_class asset_class
+        currency_code currency
         numeric quantity
         numeric average_price
-        text notes
+        numeric total_invested
         timestamptz created_at
         timestamptz updated_at
     }
@@ -41,11 +43,11 @@ erDiagram
         uuid id PK
         uuid user_id
         uuid asset_id FK
-        text type
+        transaction_type type
         numeric quantity
-        numeric price
+        numeric unit_price
         numeric fees
-        timestamptz traded_at
+        timestamptz executed_at
         text notes
         timestamptz created_at
     }
@@ -55,15 +57,14 @@ erDiagram
         uuid user_id
         text name
         text issuer
-        text type
-        text indexer
+        fixed_income_indexer indexer
         numeric rate
         numeric invested_amount
         date applied_at
-        date maturity_date
-        text status
-        date redeemed_at
+        date maturity_at
+        fixed_income_status status
         numeric redeemed_amount
+        date redeemed_at
         text notes
         timestamptz created_at
         timestamptz updated_at
@@ -73,19 +74,26 @@ erDiagram
         uuid id PK
         uuid user_id
         uuid asset_id FK
-        text type
-        numeric amount
-        numeric quantity
+        text ticker
+        dividend_type dividend_type
+        dividend_status status
         date ex_date
-        date paid_at
+        date payment_date
+        numeric quantity_at_ex
+        numeric amount_per_unit
+        numeric total_net_amount
+        currency_code currency
+        dividend_source source
+        text external_key
         text notes
         timestamptz created_at
+        timestamptz updated_at
     }
 
     quotes_cache {
         text symbol PK
         text provider
-        text currency
+        currency_code currency
         numeric price
         numeric previous_close
         numeric change_amount
@@ -95,33 +103,38 @@ erDiagram
     }
 
     macro_rates_cache {
-        smallint series_code PK
+        integer series_code PK
         date ref_date PK
         numeric rate_value
         timestamptz updated_at
     }
 
-    variable_assets ||--o{ transactions : "possui lançamentos"
-    variable_assets ||--o{ dividends : "gera proventos"
+    variable_assets ||--o{ transactions : "possui lancamentos"
+    variable_assets |o--o{ dividends : "gera proventos"
     quotes_cache ||--o{ variable_assets : "referenciado por quote_symbol"
 ```
 
 ---
 
-## Enums e Domínios (`src/types/database.ts`)
+## Enums e Domínios (`supabase/schema.sql` e `src/types/database.ts`)
 
-| Tipo TypeScript | Valores Permitidos |
-| :--- | :--- |
-| `ThemePreference` | `"system" \| "light" \| "dark"` |
-| `AssetClass` | `"acao_br" \| "fii" \| "etf_br" \| "bdr" \| "stock_us" \| "etf_us" \| "cripto"` |
-| `Currency` | `"BRL" \| "USD"` |
-| `QuoteProvider` | `"yahoo" \| "binance" \| "coingecko" \| "awesomeapi"` |
-| `TransactionType` | `"buy" \| "sell"` |
-| `FixedIncomeType` | `"cdb" \| "lci" \| "lca" \| "tesouro_selic" \| "tesouro_ipca" \| "tesouro_prefixado" \| "debenture" \| "outro"` |
-| `FixedIncomeIndexer` | `"prefixado" \| "cdi" \| "ipca" \| "selic"` |
-| `FixedIncomeStatus` | `"active" \| "redeemed"` |
-| `DividendType` | `"dividendo" \| "jcp" \| "rendimento"` |
-| `BcbSeriesCode` | `12` (CDI diário % a.d.), `11` (Selic diária % a.d.), `433` (IPCA mensal % a.m.), `432` (Meta Selic % a.a.) |
+O schema cria **9 tipos `ENUM` nativos** no PostgreSQL (de forma idempotente) além de restrições `CHECK` e tipos auxiliares em TypeScript:
+
+| Tipo PostgreSQL / TypeScript | Valores Permitidos | Observações |
+| :--- | :--- | :--- |
+| `public.theme_preference` / `ThemePreference` | `"system" \| "light" \| "dark"` | Preferência de tema em `user_settings` |
+| `public.asset_class` / `AssetClass` | `"acao_br" \| "fii" \| "etf_br" \| "bdr" \| "stock_us" \| "etf_us" \| "cripto"` | Classes de Renda Variável |
+| `public.currency_code` / `Currency` | `"BRL" \| "USD"` | Moeda de negociação/pagamento |
+| `public.transaction_type` / `TransactionType` | `"buy" \| "sell"` | Operação em `transactions` |
+| `public.fixed_income_indexer` / `FixedIncomeIndexer` | `"cdi" \| "ipca" \| "prefixado" \| "selic"` | Indexador de `fixed_income_assets` |
+| `public.fixed_income_status` / `FixedIncomeStatus` | `"active" \| "redeemed"` | Situação do título de Renda Fixa |
+| `public.dividend_type` / `DividendType` | `"dividendo" \| "jcp" \| "rendimento_fii" \| "bonificacao" \| "outro"` | Tipo nativo em `dividends.dividend_type` |
+| `public.dividend_status` / `DividendStatusDb` | `"pending_confirmation" \| "confirmed" \| "dismissed"` | Fluxo de confirmação em `dividends.status` |
+| `public.dividend_source` / `DividendSourceDb` | `"auto" \| "manual"` | Origem do provento em `dividends.source` |
+| `AllocationPresetId` *(TS + `CHECK`)* | `"all_weather" \| "renda_br" \| "crescimento_global" \| "custom"` | Validado via `CHECK` em `user_settings.allocation_preset` |
+| `QuoteProvider` *(TS)* | `"yahoo" \| "binance" \| "coingecko" \| "awesomeapi"` | Gravado em `quotes_cache.provider` (`text`) |
+| `FixedIncomeType` *(TS apenas)* | `"cdb" \| "lci" \| "lca" \| "tesouro_selic" \| "tesouro_ipca" \| "tesouro_prefixado" \| "debenture" \| "outro"` | **Não existe coluna física `type` no banco** — inferido na leitura por `inferFixedIncomeType(name, indexer)` |
+| `BcbSeriesCode` *(TS)* | `12` (CDI diário % a.d.), `11` (Selic diária % a.d.), `433` (IPCA mensal % a.m.), `432` (Meta Selic % a.a.) | `macro_rates_cache.series_code` (`integer`) |
 
 ---
 
@@ -131,81 +144,158 @@ erDiagram
 
 #### `quotes_cache`
 Armazena a última cotação obtida para cada `symbol` normalizado (ex.: `PETR4.SA`, `AAPL`, `BTCUSDT`, `USDBRL=X`).
-- **Colunas:** `symbol`, `provider`, `currency`, `price`, `previous_close` (null), `change_amount` (null), `change_percent` (null), `market_state` (null), `updated_at`.
+- **Colunas:**
+  - `symbol` (`text`, `PRIMARY KEY`)
+  - `provider` (`text`, `NOT NULL`)
+  - `currency` (`public.currency_code`, `NOT NULL`, default `'BRL'`)
+  - `price` (`numeric`, `NOT NULL`)
+  - `previous_close` (`numeric`, anulável)
+  - `change_amount` (`numeric`, default `0`, anulável)
+  - `change_percent` (`numeric`, default `0`, anulável)
+  - `market_state` (`text`, anulável)
+  - `updated_at` (`timestamptz`, `NOT NULL`, default `now()`)
 - **Upsert:** conflito por `symbol`.
 
 #### `macro_rates_cache`
 Armazena séries históricas do Sistema Gerenciador de Séries Temporais (SGS) do Banco Central.
-- **Colunas:** `series_code`, `ref_date`, `rate_value`, `updated_at`.
-- **Upsert:** conflito composto por `series_code,ref_date`.
+- **Colunas:**
+  - `series_code` (`integer`, `NOT NULL`)
+  - `ref_date` (`date`, `NOT NULL`)
+  - `rate_value` (`numeric`, `NOT NULL`)
+  - `updated_at` (`timestamptz`, `NOT NULL`, default `now()`)
+- **Chave primária composta:** `PRIMARY KEY (series_code, ref_date)`.
 
 ---
 
 ### 2. Tabelas por Usuário (Protegidas por RLS)
 
+Todas as tabelas por usuário referenciam `auth.users(id) ON DELETE CASCADE` via `user_id`.
+
 #### `user_settings`
-Uma linha por usuário para preferências de interface e controle de cooldown de sincronização.
-- **Colunas:** `user_id`, `theme` (default `"system"`), `hide_balances` (default `false`), `last_manual_sync` (null), `created_at`, `updated_at`.
+Uma linha por usuário para preferências de interface, controle de cooldown de sincronização e estratégia de alocação.
+- **Colunas:**
+  - `user_id` (`uuid`, `PRIMARY KEY`, FK → `auth.users(id) ON DELETE CASCADE`)
+  - `theme` (`public.theme_preference`, `NOT NULL`, default `'system'`)
+  - `hide_balances` (`boolean`, `NOT NULL`, default `false`)
+  - `last_manual_sync` (`timestamptz`, anulável)
+  - `allocation_preset` (`text`, anulável, `CHECK (allocation_preset IS NULL OR allocation_preset IN ('all_weather', 'renda_br', 'crescimento_global', 'custom'))`)
+  - `allocation_targets` (`jsonb`, anulável — mapa com os percentuais inteiros das 8 classes do portfólio somando `100`)
+  - `created_at` (`timestamptz`, `NOT NULL`, default `now()`)
+  - `updated_at` (`timestamptz`, `NOT NULL`, default `now()`)
+- **Migração idempotente incluída:** `supabase/schema.sql` executa `ALTER TABLE public.user_settings ADD COLUMN IF NOT EXISTS allocation_preset text, ADD COLUMN IF NOT EXISTS allocation_targets jsonb;` para atualizar bancos criados anteriormente.
 
 #### `variable_assets`
-Cadastro consolidado dos ativos de Renda Variável do usuário.
-- **Colunas:** `id`, `user_id`, `ticker`, `quote_symbol`, `name` (null), `asset_class`, `currency` (default no `Insert`), `quantity` (default), `average_price` (default), `notes` (null), `created_at`, `updated_at`.
-- **Restrição única:** `variable_assets_user_ticker_key` — `UNIQUE (user_id, ticker)` em [`supabase/schema.sql`](../supabase/schema.sql). A violação (`23505`) é tratada em `src/app/actions/portfolio.ts` e `src/app/actions/dividends.ts`.
+Cadastro consolidado dos ativos de Renda Variável do usuário. **Não possui coluna `notes`** (observações ficam por lançamento em `transactions.notes`).
+- **Colunas:**
+  - `id` (`uuid`, `PRIMARY KEY`, default `gen_random_uuid()`)
+  - `user_id` (`uuid`, `NOT NULL`)
+  - `ticker` (`text`, `NOT NULL`)
+  - `quote_symbol` (`text`, `NOT NULL`)
+  - `name` (`text`, anulável)
+  - `asset_class` (`public.asset_class`, `NOT NULL`)
+  - `currency` (`public.currency_code`, `NOT NULL`, default `'BRL'`)
+  - `quantity` (`numeric`, `NOT NULL`, default `0`, `CHECK (quantity >= 0)`)
+  - `average_price` (`numeric`, `NOT NULL`, default `0`, `CHECK (average_price >= 0)`)
+  - `total_invested` (`numeric`, `NOT NULL`, default `0`, `CHECK (total_invested >= 0)`)
+  - `created_at` (`timestamptz`, `NOT NULL`, default `now()`)
+  - `updated_at` (`timestamptz`, `NOT NULL`, default `now()`)
+- **Restrição única e índices:**
+  - `CONSTRAINT variable_assets_user_ticker_key UNIQUE (user_id, ticker)` — violação (`23505`) tratada em [`src/app/actions/portfolio.ts`](../src/app/actions/portfolio.ts) e [`src/app/actions/dividends.ts`](../src/app/actions/dividends.ts)
+  - `variable_assets_user_id_idx` em `(user_id)`
+  - `variable_assets_quote_symbol_idx` em `(quote_symbol)`
 
 #### `transactions`
 Histórico de compras e vendas em Renda Variável vinculadas a `variable_assets`.
-- **Colunas:** `id`, `user_id`, `asset_id`, `type` (`buy` | `sell`), `quantity`, `price`, `fees` (default `0`), `traded_at`, `notes` (null), `created_at`.
+- **Colunas:**
+  - `id` (`uuid`, `PRIMARY KEY`, default `gen_random_uuid()`)
+  - `user_id` (`uuid`, `NOT NULL`)
+  - `asset_id` (`uuid`, `NOT NULL`, FK → `public.variable_assets(id) ON DELETE CASCADE`)
+  - `type` (`public.transaction_type`, `NOT NULL` — `'buy'` ou `'sell'`)
+  - `quantity` (`numeric`, `NOT NULL`, `CHECK (quantity > 0)`)
+  - `unit_price` (`numeric`, `NOT NULL`, `CHECK (unit_price > 0)`)
+  - `fees` (`numeric`, `NOT NULL`, default `0`, `CHECK (fees >= 0)`)
+  - `executed_at` (`timestamptz`, `NOT NULL`, default `now()`)
+  - `notes` (`text`, anulável)
+  - `created_at` (`timestamptz`, `NOT NULL`, default `now()`)
+- **Índices:** `transactions_user_id_idx` em `(user_id)` e `transactions_asset_executed_idx` em `(asset_id, executed_at, created_at)`.
 
 #### `fixed_income_assets`
-Títulos de Renda Fixa em BRL.
-- **Colunas:** `id`, `user_id`, `name`, `issuer` (null), `type`, `indexer`, `rate` (ex.: `12.5` = `12,5% a.a.` ou `110` = `110% do CDI`), `invested_amount`, `applied_at`, `maturity_date` (null), `status` (default `"active"`), `redeemed_at` (null), `redeemed_amount` (null), `notes` (null), `created_at`, `updated_at`.
+Títulos de Renda Fixa em BRL. A tabela **não possui coluna física `type`**: o tipo de exibição (`cdb`, `lci`, `lca`, `tesouro_selic`, `tesouro_ipca`, `tesouro_prefixado`, `debenture`, `outro`) é inferido em tempo de leitura a partir de `name` e `indexer` por `inferFixedIncomeType()` em [`src/lib/portfolio/types.ts`](../src/lib/portfolio/types.ts).
+- **Colunas:**
+  - `id` (`uuid`, `PRIMARY KEY`, default `gen_random_uuid()`)
+  - `user_id` (`uuid`, `NOT NULL`)
+  - `name` (`text`, `NOT NULL`)
+  - `issuer` (`text`, `NOT NULL`, default `''`)
+  - `indexer` (`public.fixed_income_indexer`, `NOT NULL`)
+  - `rate` (`numeric`, `NOT NULL`, `CHECK (rate >= 0)` — ex.: `12.5` = `12,5% a.a.` ou `110` = `110% do CDI`)
+  - `invested_amount` (`numeric`, `NOT NULL`, `CHECK (invested_amount > 0)`)
+  - `applied_at` (`date`, `NOT NULL`)
+  - `maturity_at` (`date`, anulável)
+  - `status` (`public.fixed_income_status`, `NOT NULL`, default `'active'`)
+  - `redeemed_amount` (`numeric`, anulável, `CHECK (redeemed_amount IS NULL OR redeemed_amount >= 0)`)
+  - `redeemed_at` (`date`, anulável)
+  - `notes` (`text`, anulável)
+  - `created_at` (`timestamptz`, `NOT NULL`, default `now()`)
+  - `updated_at` (`timestamptz`, `NOT NULL`, default `now()`)
+- **Índices:** `fixed_income_assets_user_id_idx` em `(user_id)` e `fixed_income_assets_user_status_idx` em `(user_id, status)`.
 
 #### `dividends`
-Proventos recebidos ou aguardando confirmação.
-- **Colunas:** `id`, `user_id`, `asset_id`, `type` (`dividendo` | `jcp` | `rendimento`), `amount`, `quantity` (null), `ex_date` (null), `paid_at`, `notes` (null), `created_at`.
+Proventos recebidos ou aguardando confirmação, armazenados em colunas nativas estruturadas (com `notes` reservado exclusivamente para observações livres do usuário).
+- **Colunas:**
+  - `id` (`uuid`, `PRIMARY KEY`, default `gen_random_uuid()`)
+  - `user_id` (`uuid`, `NOT NULL`)
+  - `asset_id` (`uuid`, anulável, FK → `public.variable_assets(id) ON DELETE SET NULL`)
+  - `ticker` (`text`, `NOT NULL`)
+  - `dividend_type` (`public.dividend_type`, `NOT NULL`, default `'dividendo'`)
+  - `status` (`public.dividend_status`, `NOT NULL`, default `'confirmed'`)
+  - `ex_date` (`date`, anulável)
+  - `payment_date` (`date`, `NOT NULL`)
+  - `quantity_at_ex` (`numeric`, anulável, `CHECK (quantity_at_ex IS NULL OR quantity_at_ex >= 0)`)
+  - `amount_per_unit` (`numeric`, anulável, `CHECK (amount_per_unit IS NULL OR amount_per_unit >= 0)`)
+  - `total_net_amount` (`numeric`, `NOT NULL`, `CHECK (total_net_amount >= 0)`)
+  - `currency` (`public.currency_code`, `NOT NULL`, default `'BRL'`)
+  - `source` (`public.dividend_source`, `NOT NULL`, default `'manual'`)
+  - `external_key` (`text`, anulável — chave `"<QUOTE_SYMBOL>:<EX_DATE>:<AMOUNT_6_DECIMALS>"` usada para deduplicação idempotente em `/api/dividends/sync`)
+  - `notes` (`text`, anulável)
+  - `created_at` (`timestamptz`, `NOT NULL`, default `now()`)
+  - `updated_at` (`timestamptz`, `NOT NULL`, default `now()`)
+- **Índices:** `dividends_user_id_idx` em `(user_id)` e `dividends_user_payment_idx` em `(user_id, payment_date DESC)`.
 
 ---
 
-## Trigger de Preço Médio e Custódia
+## Triggers e Funções no PostgreSQL
 
-Conforme explicitado em [`src/app/actions/portfolio.ts`](../src/app/actions/portfolio.ts#L197):
-- A aplicação **nunca** escreve `quantity` ou `average_price` diretamente na tabela `variable_assets`.
-- Ao inserir ou excluir um registro em `transactions`, um **trigger no PostgreSQL** recalcula cronologicamente a quantidade em custódia e o preço médio ponderado em `variable_assets`, além de impedir que exclusões ou vendas deixem o saldo negativo (tratado na action quando o erro contém `"insuficiente"`, `"maior"` ou `"negative"`).
-- Código SQL: função `recalculate_variable_asset` e trigger `transactions_recalculate` em [`supabase/schema.sql`](../supabase/schema.sql). Compras somam taxas ao custo e recalculam o preço médio; vendas parciais mantêm o preço médio; a liquidação total zera `quantity` e `average_price`; saldo negativo levanta erro `Saldo insuficiente…`.
+### 1. Recálculo de Preço Médio, Custódia e `total_invested`
+Conforme explicitado em [`src/app/actions/portfolio.ts`](../src/app/actions/portfolio.ts):
+- A aplicação **nunca** escreve `quantity`, `average_price` ou `total_invested` diretamente em `variable_assets`.
+- Ao inserir, atualizar ou excluir um registro em `transactions`, o trigger `transactions_recalculate` (`AFTER INSERT OR UPDATE OR DELETE`) chama `transactions_recalculate_trigger()` → `recalculate_variable_asset(asset_id)` (`SECURITY DEFINER`, `SET search_path = public`).
+- A função percorre todas as transações do ativo ordenadas cronologicamente por `(executed_at, created_at, id)`:
+  - **Compra (`buy`):** soma taxas ao custo e recalcula `v_avg = (v_qty * v_avg + tx.quantity * tx.unit_price + tx.fees) / (v_qty + tx.quantity)` e `v_qty = v_qty + tx.quantity`.
+  - **Venda (`sell`):** verifica se `tx.quantity > v_qty + 0.00000001`; em caso positivo, lança exceção `Saldo insuficiente: a venda de % excede a quantidade em custódia (%).` com `ERRCODE = '23514'`. Vendas parciais mantêm `v_avg`; liquidação total (`v_qty <= 0.00000001`) zera `v_qty` e `v_avg`.
+  - **Atualização final:** grava `quantity = v_qty`, `average_price = v_avg` e `total_invested = v_qty * v_avg` em `variable_assets`.
 
----
-
-## Envelope de Metadados em `dividends.notes`
-
-Para suportar um fluxo híbrido (fila de confirmação automática + lançamento manual + 5 rótulos de exibição) sem alterar as colunas originais da tabela `dividends`, [`src/lib/dividends/dividend-meta.ts`](../src/lib/dividends/dividend-meta.ts) serializa um cabeçalho JSON na primeira linha de `dividends.notes`:
-
-```text
-__lastro_v1__:{"s":"pending_confirmation","src":"auto","c":"BRL","k":"PETR4.SA:2026-08-12:0.550000","u":0.55}
-Observação livre digitada pelo usuário (opcional)
-```
-
-| Chave JSON | Significado | Valores |
-| :--- | :--- | :--- |
-| `s` | Status do provento | `"pending_confirmation"` \| `"confirmed"` \| `"dismissed"` |
-| `src` | Origem do registro | `"auto"` \| `"manual"` |
-| `c` | Moeda original | `"BRL"` \| `"USD"` |
-| `k` | `externalKey` para idempotência do sync | `"<QUOTE_SYMBOL>:<EX_DATE>:<AMOUNT_6_DECIMALS>"` |
-| `u` | Valor líquido por cota/ação (`amountPerUnit`) | Número positivo (opcional) |
-| `dt` | Tipo de exibição estendido (`displayType`) | `"rendimento_fii"` \| `"bonificacao"` \| `"outro"` (opcional) |
-
-- Registros legados sem o prefixo `__lastro_v1__:` são interpretados automaticamente com `status: "confirmed"` e `source: "manual"`.
-- A função `stripDividendMetaEnvelope()` garante que esse envelope técnico **nunca** vaze na interface ou nas exportações CSV.
+### 2. Triggers de `updated_at` e Criação de Perfil
+- `set_updated_at()` atualiza `NEW.updated_at := now()` (`BEFORE UPDATE`) nas 6 tabelas com `updated_at`: `user_settings`, `variable_assets`, `fixed_income_assets`, `dividends`, `quotes_cache` e `macro_rates_cache`.
+- `handle_new_user()` (`AFTER INSERT ON auth.users`, trigger `on_auth_user_created`) cria automaticamente o registro inicial em `user_settings` (`ON CONFLICT (user_id) DO NOTHING`), além de executar um backfill para usuários já existentes em `auth.users`.
 
 ---
 
-## Políticas RLS (Row Level Security)
+## Políticas RLS e Privilégios (`GRANT` / `REVOKE`)
 
-O acesso aos dados segue dois modelos de autorização no código:
+O acesso aos dados combina **Row Level Security (RLS)** e **privilégios explícitos de schema/tabela para o PostgREST**:
 
 1. **Tabelas por usuário (`user_settings`, `variable_assets`, `transactions`, `fixed_income_assets`, `dividends`):**
    - Acessadas via `createClient()` (`NEXT_PUBLIC_SUPABASE_ANON_KEY` + cookie de sessão JWT do usuário).
-   - Todas as consultas e mutações filtram por `user_id` e dependem de RLS habilitada no Supabase para garantir isolamento por `auth.uid() = user_id`.
+   - Todas as consultas e mutações filtram por `user_id` e possuem política `FOR ALL TO authenticated USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id)`.
 2. **Caches globais (`quotes_cache`, `macro_rates_cache`):**
-   - Leitura feita pelos usuários autenticados via `createClient()`.
-   - Escrita (`upsert`) feita **exclusivamente no servidor** por meio de `createAdminClient()` (`SUPABASE_SERVICE_ROLE_KEY`), que ignora RLS.
-3. As políticas (`CREATE POLICY ...`) estão em [`supabase/schema.sql`](../supabase/schema.sql): `SELECT` para `authenticated` nos caches e `auth.uid() = user_id` nas demais tabelas.
+   - Leitura (`SELECT`) liberada para `authenticated` (`USING (true)`).
+   - Escrita (`upsert`) feita **exclusivamente no servidor** por meio de `createAdminClient()` (`SUPABASE_SERVICE_ROLE_KEY`), usando `service_role` que ignora RLS.
+3. **Privilégios `GRANT` / `REVOKE` (`supabase/schema.sql`):**
+   - `GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;`
+   - `REVOKE ALL ON public.quotes_cache, public.macro_rates_cache FROM anon, authenticated;` seguido de `GRANT SELECT ... TO authenticated` e `GRANT ALL ... TO service_role`.
+   - `GRANT SELECT, INSERT, UPDATE, DELETE` nas 5 tabelas por usuário para `authenticated`, e `GRANT ALL` para `service_role`.
+   - `ALTER DEFAULT PRIVILEGES IN SCHEMA public` garantindo que tabelas futuras mantenham os mesmos privilégios para `authenticated` e `service_role`.
+   - `NOTIFY pgrst, 'reload schema';` ao final do script para atualizar imediatamente o cache do PostgREST.
+
+> [!IMPORTANT]
+> Se o projeto Supabase foi criado antes da versão consolidada do schema e retornar erro `42501: permission denied for table variable_assets` (ou similar), execute o script idempotente [`supabase/migrations/20261211_fix_grants.sql`](../supabase/migrations/20261211_fix_grants.sql) no SQL Editor — veja também [Solução de Problemas](./solucao-de-problemas.md).

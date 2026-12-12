@@ -59,8 +59,9 @@ SUPABASE_SERVICE_ROLE_KEY=sua-chave-service-role-secreta
 
 ### 3. Configurar o Banco de Dados e Auth no Supabase
 
-1. **Schema SQL, Triggers e Políticas RLS:**
-   Aplique o script oficial [`../supabase/schema.sql`](../supabase/schema.sql) no SQL Editor do seu projeto Supabase (cole o conteúdo e clique em **Run**; é idempotente e pode ser reexecutado). Ele cria `quotes_cache`, `macro_rates_cache`, `user_settings`, `variable_assets`, `transactions`, `fixed_income_assets`, `dividends`, a função/trigger de preço médio, o trigger `on_auth_user_created` e as políticas RLS.
+1. **Schema SQL, Triggers, RLS e Privilégios:**
+   Aplique o script oficial [`../supabase/schema.sql`](../supabase/schema.sql) no SQL Editor do seu projeto Supabase (cole o conteúdo e clique em **Run**; é idempotente e pode ser reexecutado). Ele cria os 9 tipos `ENUM`, as tabelas (`quotes_cache`, `macro_rates_cache`, `user_settings` incluindo metas de alocação, `variable_assets`, `transactions`, `fixed_income_assets`, `dividends`), a função/trigger de preço médio, o trigger `on_auth_user_created`, as políticas RLS e os privilégios `GRANT`/`REVOKE`.
+   *(Se o projeto já existia antes da versão consolidada do schema, você também pode aplicar [`../supabase/migrations/20261211_fix_grants.sql`](../supabase/migrations/20261211_fix_grants.sql) para corrigir eventuais erros de permissão.)*
    Consulte a especificação de tabelas e regras em [Banco de Dados e RLS](./banco-de-dados.md).
 
 2. **URL Configuration (Authentication > URL Configuration):**
@@ -94,4 +95,5 @@ Abra [http://localhost:3000](http://localhost:3000). Sem sessão ativa, você se
 
 ### Scripts Auxiliares em `scripts/`
 
-- `scripts/test-market-calc.ts` — suíte de asserções (`node:assert/strict`) para normalização de símbolos, janelas de pregão (`shouldRefreshQuote`) e cálculo de Renda Fixa (`calculateFixedIncome`). *(Para executar diretamente em TypeScript, utilize um runner compatível ou Node 22+ com suporte a stripping de tipos se aplicável — `<!-- TODO: confirmar -->` comando oficial de execução no ambiente local).*
+- `node scripts/test-allocation-calc.ts` — suíte de asserções (`node:assert/strict`) executada diretamente no Node 22+ (com hook interno de resolução para `@/` e extensões `.ts`) validando metas de alocação, `calculateRebalancePlan` (fechamento exato ao centavo), `calculateStrategyGap` e `computeDividendsAnalytics` (YoC 12m e ranking por ativo).
+- `node scripts/test-market-calc.ts` — suíte de asserções (`node:assert/strict`) para normalização de símbolos, janelas de pregão (`shouldRefreshQuote`) e cálculo de Renda Fixa (`calculateFixedIncome`). *(Nota: como esse script usa imports relativos sem extensão `.ts`, se o Node 22+ retornar `ERR_MODULE_NOT_FOUND` para módulos internos sem extensão, execute-o via runner TypeScript como `npx tsx scripts/test-market-calc.ts`.)*

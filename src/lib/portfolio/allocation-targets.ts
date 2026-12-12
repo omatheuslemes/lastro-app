@@ -2,7 +2,7 @@ import {
   ASSET_CLASS_META,
   PORTFOLIO_CLASS_ORDER,
   type PortfolioClassKey,
-  type PortfolioSnapshot,
+  type PortfolioGroup,
 } from "./types";
 import type { AllocationPresetId } from "@/types/database";
 
@@ -230,14 +230,67 @@ export interface RebalancePlanResult {
   rows: RebalanceClassRow[];
 }
 
-export type RebalanceSnapshotInput = Pick<
-  PortfolioSnapshot,
-  "totalPatrimonyBrl" | "groups"
->;
+export interface RebalanceSnapshotInput {
+  totalPatrimonyBrl?: number;
+  groups?: readonly PortfolioGroup[];
+  strategyPatrimonyBrl?: number;
+  strategyClassTotals?: Partial<Record<PortfolioClassKey, number>>;
+}
+
+function resolveStrategyBase(snapshot: RebalanceSnapshotInput | null | undefined): {
+  safePatrimony: number;
+  currentByClass: Map<PortfolioClassKey, number>;
+} {
+  const currentByClass = new Map<PortfolioClassKey, number>();
+
+  if (snapshot?.strategyClassTotals) {
+    let sumByClass = 0;
+    for (const classKey of PORTFOLIO_CLASS_ORDER) {
+      const value = safeNonNegative(snapshot.strategyClassTotals[classKey]);
+      if (value > 0) {
+        currentByClass.set(classKey, value);
+        sumByClass += value;
+      }
+    }
+    const safePatrimony =
+      snapshot.strategyPatrimonyBrl !== undefined
+        ? safeNonNegative(snapshot.strategyPatrimonyBrl)
+        : sumByClass;
+    return { safePatrimony, currentByClass };
+  }
+
+  let excludedEmergencyBrl = 0;
+  for (const group of snapshot?.groups ?? []) {
+    if (group.kind === "fixed_income" && Array.isArray(group.items) && group.items.length > 0) {
+      let strategyFixedValue = 0;
+      for (const item of group.items) {
+        const itemValue = safeNonNegative(item.netAmount ?? item.grossBalance);
+        if (item.isEmergencyFund) {
+          excludedEmergencyBrl += itemValue;
+        } else {
+          strategyFixedValue += itemValue;
+        }
+      }
+      const prev = currentByClass.get("renda_fixa") ?? 0;
+      currentByClass.set("renda_fixa", prev + strategyFixedValue);
+    } else {
+      const prev = currentByClass.get(group.assetClass) ?? 0;
+      currentByClass.set(group.assetClass, prev + safeNonNegative(group.totalValueBrl));
+    }
+  }
+
+  const safePatrimony =
+    snapshot?.strategyPatrimonyBrl !== undefined
+      ? safeNonNegative(snapshot.strategyPatrimonyBrl)
+      : Math.max(0, safeNonNegative(snapshot?.totalPatrimonyBrl) - excludedEmergencyBrl);
+
+  return { safePatrimony, currentByClass };
+}
 
 /**
- * Calcula o plano de rebalanceamento **somente por compra** (nunca sugere venda).
- * Zero `NaN` ou `Infinity` mesmo com carteira vazia (`totalPatrimonyBrl === 0`),
+ * Calcula o plano de rebalanceamento **somente por compra** (nunca sugere venda),
+ * operando sobre `strategyPatrimonyBrl` e `strategyClassTotals` (excluindo Reserva de Emergência).
+ * Zero `NaN` ou `Infinity` mesmo com carteira vazia (`strategyPatrimonyBrl === 0`),
  * e soma dos aportes sugeridos igual ao centavo a `contributionBrl`.
  */
 export function calculateRebalancePlan(
@@ -245,20 +298,11 @@ export function calculateRebalancePlan(
   targets: Partial<Record<PortfolioClassKey, number>> | Record<string, number>,
   contributionBrl: number,
 ): RebalancePlanResult {
-  const safePatrimony = safeNonNegative(snapshot?.totalPatrimonyBrl);
+  const { safePatrimony, currentByClass } = resolveStrategyBase(snapshot);
   const rawContribution = safeNonNegative(contributionBrl);
   const contributionCents = Math.round(rawContribution * 100);
   const safeContribution = contributionCents / 100;
   const projectedTotal = safePatrimony + safeContribution;
-
-  const currentByClass = new Map<PortfolioClassKey, number>();
-  for (const group of snapshot?.groups ?? []) {
-    const prev = currentByClass.get(group.assetClass) ?? 0;
-    currentByClass.set(
-      group.assetClass,
-      prev + safeNonNegative(group.totalValueBrl),
-    );
-  }
 
   interface DraftRow {
     assetClass: PortfolioClassKey;
@@ -472,7 +516,7 @@ export function calculateStrategyGap(
   snapshot: RebalanceSnapshotInput,
   targets: Partial<Record<PortfolioClassKey, number>> | Record<string, number>,
 ): StrategyGapResult {
-  const safePatrimony = safeNonNegative(snapshot?.totalPatrimonyBrl);
+  const { safePatrimony, currentByClass } = resolveStrategyBase(snapshot);
 
   if (safePatrimony <= 0) {
     const emptyRows: StrategyGapRow[] = [];
@@ -509,15 +553,6 @@ export function calculateStrategyGap(
       totalMissingBrl: 0,
       rows: emptyRows,
     };
-  }
-
-  const currentByClass = new Map<PortfolioClassKey, number>();
-  for (const group of snapshot?.groups ?? []) {
-    const prev = currentByClass.get(group.assetClass) ?? 0;
-    currentByClass.set(
-      group.assetClass,
-      prev + safeNonNegative(group.totalValueBrl),
-    );
   }
 
   let rawBalancedTotalBrl = safePatrimony;

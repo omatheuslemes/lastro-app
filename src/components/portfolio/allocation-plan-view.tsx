@@ -118,11 +118,14 @@ export function AllocationPlanView({
 
   const currentPctByClass = useMemo(() => {
     const map = new Map<PortfolioClassKey, number>();
-    for (const group of snapshot.groups) {
-      map.set(group.assetClass, group.allocationPercent);
+    const basePatrimony = snapshot.strategyPatrimonyBrl;
+    for (const cls of PORTFOLIO_CLASS_ORDER) {
+      const clsValue = snapshot.strategyClassTotals[cls] ?? 0;
+      const pct = basePatrimony > 0 ? (clsValue / basePatrimony) * 100 : 0;
+      map.set(cls, pct);
     }
     return map;
-  }, [snapshot.groups]);
+  }, [snapshot.strategyClassTotals, snapshot.strategyPatrimonyBrl]);
 
   const parsedDraft = useMemo(() => {
     const values = {} as AllocationTargetsMap;
@@ -543,6 +546,13 @@ export function AllocationPlanView({
             </Button>
           </div>
         </div>
+
+        {snapshot.emergencyFundBrl > 0 && (
+          <p className="truncate border-t pt-2.5 text-xs text-muted-foreground">
+            Reserva de Emergência (<Money value={snapshot.emergencyFundBrl} />)
+            {" "}excluída das metas
+          </p>
+        )}
       </Card>
 
       {/* Card da Calculadora de Aporte */}

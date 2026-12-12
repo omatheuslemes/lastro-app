@@ -49,7 +49,7 @@ export function TopPositionsCard({
       }
     } else {
       for (const item of group.items) {
-        const valueBrl = item.grossBalance;
+        const valueBrl = item.netAmount;
         const weightPercent =
           totalPatrimony > 0 ? (valueBrl / totalPatrimony) * 100 : 0;
 

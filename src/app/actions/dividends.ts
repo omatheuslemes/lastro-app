@@ -102,6 +102,7 @@ export async function createManualDividend(
     }
 
     let resolvedAssetId: string | null = null;
+    let resolvedHeldQuantity = 0;
     let resolvedTicker = rawTicker.endsWith(".SA")
       ? rawTicker.slice(0, -3)
       : rawTicker;
@@ -109,7 +110,7 @@ export async function createManualDividend(
     if (input.assetId && input.assetId.trim()) {
       const { data: assetById } = await supabase
         .from("variable_assets")
-        .select("id, ticker")
+        .select("id, ticker, quantity")
         .eq("id", input.assetId.trim())
         .eq("user_id", user.id)
         .limit(1);
@@ -117,13 +118,14 @@ export async function createManualDividend(
       if (assetById && assetById.length > 0) {
         resolvedAssetId = assetById[0].id;
         resolvedTicker = assetById[0].ticker;
+        resolvedHeldQuantity = Number(assetById[0].quantity ?? 0);
       }
     }
 
     if (!resolvedAssetId && resolvedTicker) {
       const { data: existingAssets } = await supabase
         .from("variable_assets")
-        .select("id, ticker")
+        .select("id, ticker, quantity")
         .eq("user_id", user.id)
         .eq("ticker", resolvedTicker)
         .limit(1);
@@ -131,6 +133,7 @@ export async function createManualDividend(
       if (existingAssets && existingAssets.length > 0) {
         resolvedAssetId = existingAssets[0].id;
         resolvedTicker = existingAssets[0].ticker;
+        resolvedHeldQuantity = Number(existingAssets[0].quantity ?? 0);
       }
     }
 
@@ -139,6 +142,12 @@ export async function createManualDividend(
     }
 
     const cleanNotes = stripDividendMetaEnvelope(input.notes);
+    const hasValidHeldQty =
+      Number.isFinite(resolvedHeldQuantity) && resolvedHeldQuantity > 0;
+    const derivedQuantityAtEx = hasValidHeldQty ? resolvedHeldQuantity : null;
+    const derivedAmountPerUnit = hasValidHeldQty
+      ? Number((totalNetAmount / resolvedHeldQuantity).toFixed(6))
+      : null;
 
     const { data: inserted, error: insertError } = await supabase
       .from("dividends")
@@ -150,8 +159,11 @@ export async function createManualDividend(
         status: "confirmed",
         ex_date: null,
         payment_date: paymentDate,
-        quantity_at_ex: null,
-        amount_per_unit: null,
+        quantity_at_ex: derivedQuantityAtEx,
+        amount_per_unit:
+          derivedAmountPerUnit && derivedAmountPerUnit > 0
+            ? derivedAmountPerUnit
+            : null,
         total_net_amount: totalNetAmount,
         currency: input.currency,
         source: "manual",
@@ -347,5 +359,66 @@ export async function deleteDividend(id: string): Promise<ActionResult> {
   } catch (e) {
     console.error("[dividends:delete:unexpected]", e);
     return { ok: false, error: "Erro inesperado ao excluir provento." };
+  }
+}
+
+export async function saveMonthlyIncomeGoal(
+  goalBrl: number | null,
+): Promise<ActionResult<{ monthlyIncomeGoal: number | null }>> {
+  try {
+    if (
+      goalBrl !== null &&
+      (typeof goalBrl !== "number" || !Number.isFinite(goalBrl) || goalBrl <= 0)
+    ) {
+      return {
+        ok: false,
+        error: "Informe uma meta de renda mensal maior que zero.",
+      };
+    }
+
+    const normalizedGoal = goalBrl === null ? null : round2(goalBrl);
+    if (normalizedGoal !== null && normalizedGoal <= 0) {
+      return {
+        ok: false,
+        error: "Informe uma meta de renda mensal maior que zero.",
+      };
+    }
+
+    const supabase = await createClient();
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
+
+    if (authError || !user) {
+      return { ok: false, error: "Sessão expirada. Faça login novamente." };
+    }
+
+    const { error: upsertError } = await supabase
+      .from("user_settings")
+      .upsert(
+        {
+          user_id: user.id,
+          monthly_income_goal: normalizedGoal,
+        },
+        { onConflict: "user_id" },
+      );
+
+    if (upsertError) {
+      logDividendDbError("save-monthly-goal", upsertError);
+      return {
+        ok: false,
+        error: "Não foi possível salvar sua meta de renda mensal.",
+      };
+    }
+
+    revalidatePath("/proventos");
+    return { ok: true, data: { monthlyIncomeGoal: normalizedGoal } };
+  } catch (e) {
+    console.error("[dividends:save-monthly-goal:unexpected]", e);
+    return {
+      ok: false,
+      error: "Erro inesperado ao salvar meta de renda mensal.",
+    };
   }
 }

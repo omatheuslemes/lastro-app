@@ -100,6 +100,7 @@ export interface UserSettings {
   last_manual_sync: string | null;
   allocation_preset: AllocationPresetId | null;
   allocation_targets: Record<string, number> | null;
+  monthly_income_goal: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -152,6 +153,8 @@ export interface FixedIncomeAsset {
   invested_amount: number;
   applied_at: string;
   maturity_at: string | null;
+  is_tax_exempt: boolean;
+  is_emergency_fund: boolean;
   status: FixedIncomeStatus;
   redeemed_at: string | null;
   redeemed_amount: number | null;
@@ -224,7 +227,10 @@ export interface Database {
         "currency" | "quantity" | "average_price" | "total_invested"
       >;
       transactions: TableDef<Transaction, "fees" | "executed_at">;
-      fixed_income_assets: TableDef<FixedIncomeAsset, "status">;
+      fixed_income_assets: TableDef<
+        FixedIncomeAsset,
+        "status" | "is_tax_exempt" | "is_emergency_fund"
+      >;
       dividends: TableDef<Dividend, "status" | "source" | "currency">;
     };
     Views: Record<string, never>;

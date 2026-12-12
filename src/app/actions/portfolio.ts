@@ -557,6 +557,8 @@ export interface FixedIncomeInput {
   investedAmount: number;
   appliedAt: string;
   maturityAt?: string | null;
+  isTaxExempt?: boolean;
+  isEmergencyFund?: boolean;
   notes?: string | null;
 }
 
@@ -570,8 +572,12 @@ function validateFixedIncomeInput(input: FixedIncomeInput): {
   investedAmount: number;
   appliedAt: string;
   maturityDate: string | null;
+  isTaxExempt: boolean;
+  isEmergencyFund: boolean;
   notes: string | null;
 } {
+  const isTaxExempt = Boolean(input.isTaxExempt);
+  const isEmergencyFund = Boolean(input.isEmergencyFund);
   const name = input.name?.trim() ?? "";
   if (!name) {
     return {
@@ -584,6 +590,8 @@ function validateFixedIncomeInput(input: FixedIncomeInput): {
       investedAmount: 0,
       appliedAt: "",
       maturityDate: null,
+      isTaxExempt,
+      isEmergencyFund,
       notes: null,
     };
   }
@@ -599,6 +607,8 @@ function validateFixedIncomeInput(input: FixedIncomeInput): {
       investedAmount: 0,
       appliedAt: "",
       maturityDate: null,
+      isTaxExempt,
+      isEmergencyFund,
       notes: null,
     };
   }
@@ -614,6 +624,8 @@ function validateFixedIncomeInput(input: FixedIncomeInput): {
       investedAmount: 0,
       appliedAt: "",
       maturityDate: null,
+      isTaxExempt,
+      isEmergencyFund,
       notes: null,
     };
   }
@@ -629,6 +641,8 @@ function validateFixedIncomeInput(input: FixedIncomeInput): {
       investedAmount: 0,
       appliedAt: "",
       maturityDate: null,
+      isTaxExempt,
+      isEmergencyFund,
       notes: null,
     };
   }
@@ -645,6 +659,8 @@ function validateFixedIncomeInput(input: FixedIncomeInput): {
       investedAmount: 0,
       appliedAt: "",
       maturityDate: null,
+      isTaxExempt,
+      isEmergencyFund,
       notes: null,
     };
   }
@@ -661,6 +677,8 @@ function validateFixedIncomeInput(input: FixedIncomeInput): {
       investedAmount: 0,
       appliedAt,
       maturityDate: null,
+      isTaxExempt,
+      isEmergencyFund,
       notes: null,
     };
   }
@@ -676,6 +694,8 @@ function validateFixedIncomeInput(input: FixedIncomeInput): {
       investedAmount: 0,
       appliedAt,
       maturityDate,
+      isTaxExempt,
+      isEmergencyFund,
       notes: null,
     };
   }
@@ -694,6 +714,8 @@ function validateFixedIncomeInput(input: FixedIncomeInput): {
     investedAmount: input.investedAmount,
     appliedAt,
     maturityDate,
+    isTaxExempt,
+    isEmergencyFund,
     notes: input.notes?.trim() ? input.notes.trim() : null,
   };
 }
@@ -740,6 +762,8 @@ export async function createFixedIncomeAsset(
         invested_amount: parsed.investedAmount,
         applied_at: parsed.appliedAt,
         maturity_at: parsed.maturityDate,
+        is_tax_exempt: parsed.isTaxExempt,
+        is_emergency_fund: parsed.isEmergencyFund,
         notes: parsed.notes,
       })
       .select("id")
@@ -798,6 +822,8 @@ export async function updateFixedIncomeAsset(
         invested_amount: parsed.investedAmount,
         applied_at: parsed.appliedAt,
         maturity_at: parsed.maturityDate,
+        is_tax_exempt: parsed.isTaxExempt,
+        is_emergency_fund: parsed.isEmergencyFund,
         notes: parsed.notes,
         updated_at: new Date().toISOString(),
       })

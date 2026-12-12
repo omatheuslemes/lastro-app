@@ -12,7 +12,7 @@ Sim. Na tela de **Configurações** (`/configuracoes`), há a opção de sincron
 O motor de cálculo em `src/lib/market/fixed-income-calc.ts` calcula a evolução **bruta** acumulada com base nas séries oficiais do Banco Central (CDI, Selic, IPCA e Meta Selic) em base 252 dias úteis. Quando você registra o **resgate** de um título (`redeemFixedIncomeAsset`), informa o valor efetivamente resgatado (`redeemed_amount`), que passa a ser usado diretamente.
 
 ### 4. Como funciona a fila de proventos automáticos?
-Ao sincronizar em `/proventos` (`POST /api/dividends/sync`), o Lastro consulta eventos dos últimos **90 dias** no Yahoo Finance (exceto cripto), calcula sua posição na `ex_date` com base no histórico de `transactions` e adiciona novos itens como **pendentes de confirmação**. Inicialmente, `paid_at` é preenchido com a `ex_date` como referência — ao confirmar na fila, você pode ajustar a data real de pagamento, o valor líquido recebido (já descontando IR de JCP ou imposto nos EUA, se aplicável) e o tipo do provento.
+Ao sincronizar em `/proventos` (`POST /api/dividends/sync`), o Lastro consulta eventos dos últimos **90 dias** no Yahoo Finance (exceto cripto), calcula sua posição na `ex_date` com base no histórico de `transactions` e adiciona novos itens como **pendentes de confirmação**. Inicialmente, `payment_date` é preenchido com a `ex_date` como referência — ao confirmar na fila, você pode ajustar a data real de pagamento, o valor líquido recebido (já descontando IR de JCP ou imposto nos EUA, se aplicável) e o tipo do provento.
 
 ### 5. Como o Lastro converte ativos em dólar (USD) para reais (BRL)?
 Stocks EUA, ETFs EUA e Criptoativos são cotados em `USD` e convertidos para `BRL` usando o símbolo `USDBRL=X` em `quotes_cache` (buscado via Yahoo Finance com fallback para AwesomeAPI). Se `USDBRL=X` estiver temporariamente ausente, `PortfolioSnapshot` sinaliza `missingFxRate: true` para não exibir conversões inconsistentes.
@@ -25,3 +25,14 @@ Sim. A preferência é persistida na tabela `user_settings` (`hide_balances`), a
 
 ### 8. O CSV exportado abre corretamente no Excel em português e no Apple Numbers?
 Sim. O endpoint `GET /api/export/csv` gera arquivos UTF-8 com BOM (`\uFEFF`), separador `;` e vírgula decimal sem símbolo de moeda, preservando acentos e permitindo soma direta das colunas numéricas.
+
+### 9. Como funciona o rebalanceamento sem venda ("Para equilibrar sem vender")?
+O Lastro **nunca** sugere venda de ativos (evitando custos operacionais e imposto de renda). Com base na sua estratégia ativa, a função `calculateStrategyGap` (`src/lib/portfolio/allocation-targets.ts`) identifica o patrimônio total necessário para que todas as classes com meta `> 0%` atinjam seus percentuais-alvo apenas com novos aportes, exibindo no card da **Estratégia Ativa** (`/`): quanto falta em `R$` por classe (`Falta R$ ...`) e o total no rodapé **Para equilibrar sem vender**. Já na aba **Metas & Aporte** (`/carteira?aba=metas`), `calculateRebalancePlan` distribui o valor do aporte informado proporcionalmente aos déficits de cada classe, com fechamento exato ao centavo.
+
+### 10. Como é calculado o Yield on Cost (12m)?
+O cálculo é feito por `computeDividendsAnalytics` (`src/lib/dividends/dividend-ranking.ts`):
+- **Carteira (KPI *Yield on Cost (12m)*):** divide a soma dos proventos líquidos confirmados nos últimos **12 meses** (em BRL) pelo custo investido elegível das **posições ativas de Renda Variável (`quantity > 0`), excluindo criptoativos (`cripto`)**.
+- **Ranking por Ativo (`DividendsRankingCard`):** o YoC 12m de cada ativo divide os proventos confirmados daquele ticker nos últimos 12 meses pelo seu respectivo custo investido ativo em custódia (convertido para BRL quando em `USD`).
+
+### 11. Os presets de estratégia são recomendação de investimento? Posso editar os percentuais?
+Não são recomendação de investimento. Os 3 presets — *Blindada (All Weather)*, *Renda Passiva BR* e *Crescimento Global* — são **modelos de referência educacional** adaptados às 8 classes do Lastro. Você pode editar livremente os percentuais inteiros de cada classe (de `0` a `100`, somando exatamente `100%`) na aba **Metas & Aporte**; sempre que os percentuais diferirem dos presets oficiais, a estratégia é salva automaticamente como **Personalizada** (`custom`) em `user_settings`.

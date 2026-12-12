@@ -1,6 +1,6 @@
 # Lastro
 
-Aplicação web e PWA *mobile-first* para acompanhamento pessoal de carteira de investimentos — consolidando Renda Variável (Brasil e EUA), Criptoativos, Renda Fixa indexada ao Banco Central e Proventos em uma única visão em BRL.
+Aplicação web e PWA *mobile-first* com estética **Swiss Fintech 100% numérica e tabular (zero gráficos)** para acompanhamento pessoal de carteira de investimentos — consolidando Renda Variável (Brasil e EUA), Criptoativos, Renda Fixa indexada ao Banco Central e Proventos em uma única visão em BRL.
 
 [![Licença: MIT](https://img.shields.io/badge/Licen%C3%A7a-MIT-10b981.svg)](./LICENSE)
 [![Next.js](https://img.shields.io/badge/Next.js-16.5.1-000000?logo=nextdotjs&logoColor=white)](https://nextjs.org/)
@@ -13,15 +13,18 @@ Aplicação web e PWA *mobile-first* para acompanhamento pessoal de carteira de 
 
 ## Funcionalidades principais
 
-- **Visão Geral consolidada:** patrimônio total em BRL, capital investido, resultado acumulado, variação diária, barra segmentada de alocação por classe e maiores posições.
-- **Carteira multi-ativos:**
-  - **Renda Variável (7 classes):** Ações BR (`acao_br`), FIIs (`fii`), ETFs BR (`etf_br`), BDRs (`bdr`), Stocks EUA (`stock_us`), ETFs EUA (`etf_us`) e Cripto (`cripto`), com normalização automática de ticker e cálculo de preço médio e quantidade em custódia via trigger no PostgreSQL.
-  - **Renda Fixa (8 tipos / 4 indexadores):** CDB, LCI, LCA, Tesouro Selic, Tesouro IPCA+, Tesouro Prefixado, Debênture e Outro, indexados a `% do CDI`, `% da Selic`, `IPCA + %` ou `Prefixado` (base 252 dias úteis), com suporte a resgate e histórico.
+- **Visão Geral estratégica (`/`):** Patrimônio Total (com variação do dia e ganho acumulado), **2 KPIs compactos** (*Total Investido* e *Proventos no Mês*), card unificado da **Estratégia Ativa** (`AllocationCard` exibindo todas as classes da estratégia — inclusive as zeradas — com o cálculo de quanto falta em `R$` em *Para equilibrar sem vender* e atalho em 1 toque para lançar diretamente em classes zeradas) e **Maiores Posições** (`TopPositionsCard`).
+- **Carteira (`/carteira`) em duas abas:**
+  - **Posições:**
+    - **Renda Variável (7 classes):** Ações BR (`acao_br`), FIIs (`fii`), ETFs BR (`etf_br`), BDRs (`bdr`), Stocks EUA (`stock_us`), ETFs EUA (`etf_us`) e Cripto (`cripto`), com normalização automática de ticker e recálculo cronológico de quantidade, preço médio e `total_invested` via trigger no PostgreSQL.
+    - **Renda Fixa (8 tipos inferidos / 4 indexadores):** CDB, LCI, LCA, Tesouro Selic, Tesouro IPCA+, Tesouro Prefixado, Debênture e Outro, indexados a `% do CDI`, `% da Selic`, `IPCA + %` ou `Prefixado` (base 252 dias úteis), com suporte a resgate e histórico.
+  - **Metas & Aporte (`?aba=metas`):** 3 presets de referência educacional (*Blindada (All Weather)*, *Renda Passiva BR* e *Crescimento Global*), editor personalizado de percentuais (soma exata de 100%) e **Calculadora de Rebalanceamento somente por compra** (nunca sugere vendas).
+- **Cadastro sem fricção (`TickerCombobox`):** catálogo local instantâneo (`0ms`, **228 ativos** BR/EUA/Cripto em `src/lib/market/ticker-catalog.ts`) combinado com busca ao vivo debounced em `GET /api/quotes/search` (Yahoo Finance `search` + cache de 1h da Binance Vision).
+- **Proventos (`/proventos`):** **4 KPIs** no topo (*Recebido no Mês*, *Recebido no Ano*, *Média Mensal (12m)* e **Yield on Cost (12m)** calculado sobre Renda Variável ativa excluindo cripto), **Ranking por Ativo** (`12 meses`, `Este ano`, `Tudo`), **Resumo Mensal** 100% tabular (`6` ou `12` meses em `DividendsMonthlyTable`), detecção automática dos últimos 90 dias (`/api/dividends/sync`) com fila de confirmação/descarte e lançamento manual.
 - **Cotações server-side com cache inteligente:** TTL de **15 minutos** durante pregão aberto, respeito automático às janelas de negociação (B3, EUA, FX e Cripto 24/7) e fallback entre provedores gratuitos (`yahoo-finance2`, `data-api.binance.vision`, CoinGecko e AwesomeAPI).
-- **Séries oficiais do Banco Central (SGS/BCB):** sincronização automática com cache de **12 horas** para CDI diário (`12`), Selic diária (`11`), IPCA mensal (`433`) e Meta Selic (`432`).
-- **Proventos híbridos:** busca automática dos últimos 90 dias via Yahoo Finance (calculando a posição exata na data-ex) com fila de confirmação/descarte, além de lançamento manual e gráfico SVG interativo dos últimos 12 meses.
-- **Exportação CSV padrão pt-BR:** geração de arquivos UTF-8 com BOM (`;`, CRLF e proteção contra *CSV/Formula Injection*) para posição atual, movimentações e proventos, compatível com Excel e Apple Numbers.
-- **Privacidade, tema e PWA:** modo para ocultar valores (`hide_balances`) e tema (`system` / `light` / `dark`) sincronizados por usuário em `user_settings`, com manifest PWA `standalone` e *safe-area* para iOS e Android.
+- **Séries oficiais do Banco Central (SGS/BCB):** sincronização automática com cache de **12 horas** para CDI diário (`12`), Selic diária (`11`), IPCA mensal (`433`) e Meta Selic (`432`), consultada sob demanda apenas quando há Renda Fixa ativa.
+- **Exportação CSV padrão pt-BR:** geração de arquivos UTF-8 com BOM (`;`, CRLF e proteção contra *CSV/Formula Injection*) para posição atual, movimentações e proventos confirmados, compatível com Excel e Apple Numbers.
+- **UX Mobile, Privacidade & Performance:** **Floating Glass Pill Dock** (`BottomNav`) no mobile respeitando *safe-area* iOS/Android, skeletons nativos `loading.tsx` em todas as 4 rotas autenticadas, feedback instantâneo de navegação (`useLinkStatus` + barra superior esmeralda `#10B981`), SSR 100% sem chamadas HTTP externas bloqueantes, modo privacidade (`hide_balances`) e tema (`system` / `light` / `dark`) sincronizados em `user_settings`.
 
 ---
 
@@ -40,7 +43,7 @@ Aplicação web e PWA *mobile-first* para acompanhamento pessoal de carteira de 
 ## Pré-requisitos
 
 - **Node.js 22+** e `npm`
-- Conta gratuita no [Supabase](https://supabase.com) com um projeto criado e o schema do Lastro aplicado (execute [`./supabase/schema.sql`](./supabase/schema.sql) no SQL Editor — tabelas, trigger de preço médio e RLS)
+- Conta gratuita no [Supabase](https://supabase.com) com um projeto criado e o schema do Lastro aplicado (execute [`./supabase/schema.sql`](./supabase/schema.sql) no SQL Editor — tabelas, enums, trigger de preço médio, RLS e `GRANT`s)
 - Conta gratuita na [Vercel](https://vercel.com) *(opcional, apenas para publicação em produção)*
 
 ---
@@ -97,13 +100,15 @@ Aplicação web e PWA *mobile-first* para acompanhamento pessoal de carteira de 
 
 ## Exemplos de uso
 
-1. **Cadastro de Renda Variável com atualização imediata (`force-refresh`):**
-   Em `/carteira`, ao registrar uma compra ou venda (`recordVariableTransaction`), o ticker é normalizado (`PETR4` → `PETR4.SA`, `BRK.B` → `BRK-B`, `BTC` → `BTCUSDT`). Se a cotação em cache tiver mais de **30 segundos**, o servidor executa `lookupQuote(..., { force: true })` e, para ativos em `USD`, garante a cotação `USDBRL=X`.
-2. **Renda Fixa indexada ao BCB:**
+1. **Cadastro de Renda Variável sem fricção (`TickerCombobox` + `force-refresh`):**
+   Em `/carteira` (ou pelo atalho em 1 toque em uma classe zerada no card **Estratégia Ativa** da Home), o `TickerCombobox` filtra em `0ms` o catálogo local de 228 ativos e consulta `GET /api/quotes/search` ao vivo conforme você digita. Ao salvar a compra ou venda (`recordVariableTransaction`), o ticker é normalizado (`PETR4` → `PETR4.SA`, `BRK.B` → `BRK-B`, `BTC` → `BTCUSDT`), a cotação em cache é garantida via `lookupQuote(..., { force: true })` se tiver mais de 30 segundos e, para ativos em `USD`, o par `USDBRL=X` é atualizado junto.
+2. **Metas de Alocação e Rebalanceamento somente por compra:**
+   Em `/carteira?aba=metas`, escolha um dos 3 presets educacionais (*Blindada (All Weather)*, *Renda Passiva BR* ou *Crescimento Global*) ou personalize os percentuais das 8 classes somando 100% (`saveAllocationPlan`). Ao informar um valor de aporte, a calculadora sugere a distribuição exata ao centavo proporcionalmente às classes com déficit — e na Home (`/`), o card da **Estratégia Ativa** mostra quanto falta em `R$` sem vender nenhum ativo (*Para equilibrar sem vender*).
+3. **Renda Fixa indexada ao BCB:**
    Ao cadastrar ou editar um título (`createFixedIncomeAsset` / `updateFixedIncomeAsset`), o app dispara `syncMacroRates` buscando o histórico desde a data de aplicação (`applied_at`) nas séries SGS/BCB (`12`, `11`, `433`, `432`) e calcula o saldo bruto diário em base 252 dias úteis.
-3. **Fila de Proventos híbrida:**
-   Em `/proventos`, o acionamento de sincronização chama `POST /api/dividends/sync`, que consulta os últimos 90 dias no Yahoo Finance, apura a quantidade em custódia na `ex_date` e insere novos eventos como `pending_confirmation` na fila para você **Confirmar** (ajustando valor líquido ou data de pagamento) ou **Descartar**, além de permitir lançamentos manuais.
-4. **Exportação CSV:**
+4. **Proventos híbridos e Analytics:**
+   Em `/proventos`, o acionamento de sincronização chama `POST /api/dividends/sync`, que consulta os últimos 90 dias no Yahoo Finance, apura a quantidade em custódia na `ex_date` e insere novos eventos como `pending_confirmation` usando `external_key` idempotente na fila para você **Confirmar** ou **Descartar**, atualizando automaticamente o **Yield on Cost (12m)**, o **Ranking por Ativo** e o **Resumo Mensal** tabular.
+5. **Exportação CSV:**
    Em `/configuracoes`, os botões de exportação chamam `GET /api/export/csv?dataset=portfolio|transactions|dividends` e baixam arquivos `lastro-<dataset>-YYYY-MM-DD.csv` prontos para abrir no Excel ou Apple Numbers.
 
 ---
@@ -124,23 +129,34 @@ lastro-app/
 │       ├── icon-maskable-512.png
 │       └── icon.svg
 ├── scripts/
-│   └── test-market-calc.ts   # Testes de símbolos, janelas de pregão e Renda Fixa
+│   ├── test-allocation-calc.ts # Testes de metas, rebalanceamento, strategy gap e Proventos v2
+│   └── test-market-calc.ts     # Testes de símbolos, janelas de pregão e Renda Fixa
 ├── supabase/
-│   └── schema.sql            # Schema oficial: tabelas, trigger de preço médio, triggers e RLS
+│   ├── migrations/
+│   │   └── 20261211_fix_grants.sql # Migração idempotente de GRANTs e políticas RLS
+│   └── schema.sql            # Schema oficial: 9 ENUMs, tabelas, triggers, RLS e GRANTs
 ├── src/
 │   ├── app/
-│   │   ├── (app)/            # Rotas autenticadas: /, /carteira, /proventos, /configuracoes
-│   │   ├── actions/          # Server Actions: auth.ts, portfolio.ts, dividends.ts
-│   │   ├── api/              # Route Handlers (/api/quotes/*, /api/macro/sync, /api/dividends/sync, /api/export/csv)
+│   │   ├── (app)/            # Rotas autenticadas (/, /carteira, /proventos, /configuracoes) + skeletons loading.tsx
+│   │   ├── actions/          # Server Actions: auth.ts, portfolio.ts, dividends.ts, allocation.ts
+│   │   ├── api/              # Route Handlers (/api/quotes/{lookup,refresh,search}, /api/macro/sync, /api/dividends/sync, /api/export/csv)
 │   │   ├── login/            # Página pública de login e cadastro
 │   │   └── manifest.ts       # Manifesto Web App (PWA)
-│   ├── components/           # Componentes UI (shadcn/ui, gráficos SVG, diálogos e layout)
+│   ├── components/
+│   │   ├── dividends/        # Fila de confirmação, dividends-monthly-table.tsx, dividends-ranking-card.tsx e diálogos
+│   │   ├── layout/           # AppShell, Sidebar, BottomNav (Floating Glass Pill Dock) e navigation-feedback.tsx
+│   │   ├── overview/         # OverviewView, AllocationCard (Estratégia Ativa) e TopPositionsCard
+│   │   ├── portfolio/        # PortfolioView, allocation-plan-view.tsx, ticker-combobox.tsx e diálogos
+│   │   ├── providers/        # Contextos de tema e privacidade sincronizados
+│   │   ├── settings/         # Configurações e exportação CSV
+│   │   ├── ui/               # Primitivos shadcn/ui
+│   │   └── ui-lastro/        # Componentes numéricos padronizados (Money, Percent, KpiCard, EmptyState)
 │   ├── lib/
-│   │   ├── dividends/        # Regras de proventos, envelope __lastro_v1__ e sync
+│   │   ├── dividends/        # Regras de proventos, ranking/YoC 12m (dividend-ranking.ts) e sync automático
 │   │   ├── export/           # Gerador CSV pt-BR com proteção contra Formula Injection
-│   │   ├── market/           # Normalização, janelas de pregão, cálculo RF e provedores
-│   │   ├── portfolio/        # Snapshot consolidado da carteira e tipos de domínio
-│   │   └── supabase/         # Clients server, browser, middleware e admin (service_role)
+│   │   ├── market/           # Normalização, catálogo local (228 ativos), janelas de pregão, cálculo RF e provedores
+│   │   ├── portfolio/        # Snapshot consolidado, metas de alocação (allocation-targets.ts) e tipos
+│   │   └── supabase/         # Clients server (com getAuthenticatedUser via React.cache), browser, middleware e admin
 │   ├── types/
 │   │   └── database.ts       # Tipagem estrita das 7 tabelas e enums do PostgreSQL
 │   └── proxy.ts              # Middleware/Proxy do Next.js 16 para renovação de sessão
@@ -158,9 +174,9 @@ lastro-app/
 
 | Rota | Descrição | Autenticação |
 | :--- | :--- | :---: |
-| `/` | Visão Geral (patrimônio, variação do dia, alocação e maiores posições) | Obrigatória |
-| `/carteira` | Carteira detalhada (aceita filtro `?classe=acao_br\|fii\|...\|renda_fixa`) | Obrigatória |
-| `/proventos` | Fila de confirmação, gráfico 12 meses e histórico de proventos | Obrigatória |
+| `/` | Visão Geral (Patrimônio Total, 2 KPIs compactos, card unificado da Estratégia Ativa e Maiores Posições) | Obrigatória |
+| `/carteira` | Carteira detalhada nas abas **Posições** (`?classe=acao_br\|...\|renda_fixa`) e **Metas & Aporte** (`?aba=metas`) | Obrigatória |
+| `/proventos` | 4 KPIs (incluindo YoC 12m), fila de confirmação, Resumo Mensal tabular (`6`/`12` meses), Ranking por Ativo e histórico | Obrigatória |
 | `/configuracoes` | Tema, privacidade, sincronização manual de cotações/BCB e exportação CSV | Obrigatória |
 | `/login` | Autenticação e criação de conta via Supabase Auth | Pública |
 
@@ -173,6 +189,7 @@ lastro-app/
 | `POST /api/macro/sync` | Sincroniza séries SGS do BCB (`12`, `11`, `433`, `432`) com cache de 12h | [Ver API](./docs/api.md#3-post-apimacrosync) |
 | `POST /api/dividends/sync` | Detecta proventos dos últimos 90 dias e enfileira pendências para confirmação | [Ver API](./docs/api.md#4-post-apidividendssync) |
 | `GET /api/export/csv` | Exporta CSV pt-BR (`dataset=portfolio\|transactions\|dividends`) | [Ver API](./docs/api.md#5-get-apiexportcsv) |
+| `GET /api/quotes/search` | Busca híbrida de tickers (catálogo local de 228 ativos + Yahoo Finance / Binance Vision) | [Ver API](./docs/api.md#6-get-apiquotessearch) |
 
 ---
 

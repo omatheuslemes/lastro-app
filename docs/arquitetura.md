@@ -2,7 +2,7 @@
 
 [← Índice da Documentação](./index.md) · [← README](../README.md)
 
-O **Lastro** adota uma arquitetura **server-first** sobre Next.js 16.5 (App Router) com PWA instalável (`src/app/manifest.ts`) e persistência no Supabase (PostgreSQL + Auth + RLS). Toda comunicação com APIs de mercado externas ocorre exclusivamente no servidor (`import "server-only"`), evitando exposição de chaves e rate limits excessivos por usuário.
+O **Lastro** adota uma arquitetura **server-first** sobre Next.js 16.5 (App Router) com PWA instalável (`src/app/manifest.ts`), estética **Swiss Fintech 100% numérica/tabular** e persistência no Supabase (PostgreSQL + Auth + RLS). Toda comunicação com APIs de mercado externas ocorre exclusivamente no servidor (`import "server-only"`), evitando exposição de chaves e rate limits excessivos por usuário.
 
 ---
 
@@ -11,20 +11,26 @@ O **Lastro** adota uma arquitetura **server-first** sobre Next.js 16.5 (App Rout
 ```mermaid
 flowchart TD
     User["Navegador / PWA (iOS, Android, Desktop)"] --> Proxy["src/proxy.ts (Next.js 16) + updateSession()"]
-    Proxy -->|"Sessão válida"| AppRoutes["App Router Server Components (/, /carteira, /proventos, /configuracoes)"]
-    Proxy -->|"Sem sessão"| Login["/login (Supabase Auth)"]
+    Proxy -->|"Sessao valida"| AppRoutes["App Router Server Components (/, /carteira, /proventos, /configuracoes) + loading.tsx"]
+    Proxy -->|"Sem sessao"| Login["/login (Supabase Auth)"]
 
     AppRoutes -->|"Montagem silenciosa (force=false)"| AutoRefresh["PortfolioAutoRefresh -> POST /api/quotes/refresh"]
-    AppRoutes -->|"Mutações de UI"| Actions["Server Actions (auth.ts, portfolio.ts, dividends.ts)"]
-    AppRoutes -->|"Sincronizações e Exportação"| ApiRoutes["Route Handlers (runtime: nodejs)"]
+    AppRoutes -->|"Busca hibrida de tickers"| Combobox["TickerCombobox -> GET /api/quotes/search"]
+    AppRoutes -->|"Mutacoes de UI"| Actions["Server Actions (auth.ts, portfolio.ts, dividends.ts, allocation.ts)"]
+    AppRoutes -->|"Sincronizacoes e Exportacao"| ApiRoutes["Route Handlers (runtime: nodejs)"]
 
     Actions --> SupabaseUser["Supabase Client (anon + cookie JWT / RLS)"]
     ApiRoutes --> SupabaseUser
-    AppRoutes --> PortfolioSvc["portfolio-service.ts & dividend-service.ts"]
+    AppRoutes -->|"Leitura SSR 100% nao bloqueante"| PortfolioSvc["portfolio-service.ts & dividend-service.ts"]
+
+    Combobox --> LocalCatalog["Catalogo Local (228 ativos, 0ms)"]
+    Combobox -->|"Debounce 250ms"| SearchHandler["/api/quotes/search"]
+    SearchHandler -->|"B3 / EUA (timeout 4s)"| Yahoo
+    SearchHandler -->|"Cripto (cache 1h)"| Binance
 
     ApiRoutes --> QuoteSvc["quote-service.ts (TTL 15 min + market-hours.ts)"]
     ApiRoutes --> MacroSvc["macro-service.ts (TTL 12h + backfill)"]
-    ApiRoutes --> DivSync["dividend-sync.ts (90 dias, concorrência 3)"]
+    ApiRoutes --> DivSync["dividend-sync.ts (90 dias, concorrencia 3)"]
 
     QuoteSvc -->|"service_role (createAdminClient)"| QuotesCache[("quotes_cache")]
     MacroSvc -->|"service_role (createAdminClient)"| MacroCache[("macro_rates_cache")]
@@ -32,9 +38,9 @@ flowchart TD
 
     QuoteSvc -->|"B3 / EUA / FX"| Yahoo["yahoo-finance2 (lote + fallback individual)"]
     QuoteSvc -->|"Fallback FX USD/BRL"| Awesome["AwesomeAPI"]
-    QuoteSvc -->|"Cripto primário"| Binance["Binance Vision (data-api.binance.vision)"]
+    QuoteSvc -->|"Cripto primario"| Binance["Binance Vision (data-api.binance.vision)"]
     QuoteSvc -->|"Fallback Cripto"| CoinGecko["CoinGecko API"]
-    MacroSvc -->|"Séries 12, 11, 433, 432"| BCB["Banco Central do Brasil (API SGS)"]
+    MacroSvc -->|"Series 12, 11, 433, 432"| BCB["Banco Central do Brasil (API SGS)"]
     DivSync -->|"Eventos de dividendos"| Yahoo
 ```
 
@@ -46,12 +52,26 @@ flowchart TD
 - Em **Next.js 16.5**, o arquivo [`src/proxy.ts`](../src/proxy.ts) substitui o antigo `middleware.ts`, delegando para `updateSession()` em `src/lib/supabase/middleware.ts`.
 - O *matcher* do proxy libera arquivos estáticos e artefatos de PWA (`manifest.webmanifest`, `icons/`, `sw.js`, imagens) para que o iOS consiga instalar o app sem redirecionamento de login.
 - Dentro de `updateSession()`, a sessão é validada no servidor via `supabase.auth.getUser()` (nunca `getSession()`). Rotas de página sem usuário redirecionam para `/login`; rotas `/api/*` passam adiante para retornarem `401 Unauthorized` em JSON quando não autenticadas.
-- Como segunda camada (*defesa em profundidade*), o layout autenticado `src/app/(app)/layout.tsx` e todas as páginas/Server Actions/Route Handlers verificam novamente `supabase.auth.getUser()`.
+- Como segunda camada (*defesa em profundidade*), o layout autenticado `src/app/(app)/layout.tsx` e todas as páginas utilizam `getAuthenticatedUser()` (`React.cache`), enquanto Server Actions e Route Handlers validam novamente `supabase.auth.getUser()`.
 
 ### 2. Server Components, Server Actions e Route Handlers
-- **Server Components (`src/app/(app)/**`):** renderizam o estado inicial diretamente no servidor via `getPortfolioSnapshot(user.id)` e `getDividendsOverview(user.id)`, sem expor lógica de cálculo ou chaves secretas ao cliente.
-- **Server Actions (`src/app/actions/`):** concentram mutações de usuário (`signIn`, `signUp`, `signOut`, preferências de tema/privacidade, lançamento/exclusão de transações de Renda Variável e CRUD/resgate de Renda Fixa, além de criação/confirmação/descarte/exclusão de proventos).
-- **Route Handlers (`src/app/api/**/route.ts`):** todos usam `export const runtime = "nodejs"` por conta de `yahoo-finance2` (também declarado em `serverExternalPackages` no `next.config.ts`). Atendem consulta unitária de ticker, refresh em lote de cotações, sync do BCB, sync de proventos e download CSV.
+- **Server Components (`src/app/(app)/**`):** renderizam o estado inicial diretamente no servidor via `getPortfolioSnapshot(user.id)`, `getUserAllocationSettings(user.id)` e `getDividendsOverview(user.id)`, sem expor lógica de cálculo ou chaves secretas ao cliente.
+- **Server Actions (`src/app/actions/`):** concentram mutações de usuário:
+  - `auth.ts`: `signIn`, `signUp`, `signOut`, preferências de tema e privacidade (`saveThemePreference`, `saveHideBalancesPreference`);
+  - `portfolio.ts`: lançamento/exclusão de transações de Renda Variável e CRUD/resgate de Renda Fixa;
+  - `dividends.ts`: criação manual, confirmação, descarte e exclusão de proventos;
+  - `allocation.ts`: persistência das metas de alocação (`saveAllocationPlan`).
+- **Route Handlers (`src/app/api/**/route.ts`):** os **6 endpoints** utilizam `export const runtime = "nodejs"` por conta de `yahoo-finance2` (também declarado em `serverExternalPackages` no `next.config.ts`). Atendem consulta unitária (`/api/quotes/lookup`), busca híbrida (`/api/quotes/search`), refresh em lote (`/api/quotes/refresh`), sync do BCB (`/api/macro/sync`), sync de proventos (`/api/dividends/sync`) e download CSV (`/api/export/csv`).
+
+---
+
+## Otimizações de Performance e Experiência de Navegação
+
+- **Deduplicação de autenticação via `React.cache` (`src/lib/supabase/server.ts`):** `getAuthenticatedUser()` envolve `supabase.auth.getUser()` com `cache(...)` do React, eliminando round-trips duplicados ao Supabase Auth dentro do mesmo ciclo de renderização RSC entre `(app)/layout.tsx` e a página ativa.
+- **SSR 100% não bloqueante:** `getPortfolioSnapshot()` (`src/lib/portfolio/portfolio-service.ts`) nunca executa chamadas HTTP externas (`Yahoo`, `Binance`, `AwesomeAPI`, `BCB`) durante a renderização SSR de `/` e `/carteira`. O HTML inicial é entregue imediatamente usando apenas os dados persistidos em `quotes_cache` e `macro_rates_cache`, enquanto `<PortfolioAutoRefresh />` dispara `POST /api/quotes/refresh` (`force: false`) em segundo plano após a montagem.
+- **Consulta condicional a `macro_rates_cache`:** quando o usuário não possui títulos ativos de Renda Fixa (`fixedAssets.length === 0`), `getPortfolioSnapshot()` ignora completamente a leitura de `macro_rates_cache`. Quando há Renda Fixa ativa, `resolveRequiredMacroSeries()` seleciona apenas os códigos SGS exigidos pelos indexadores presentes (`cdi`/`prefixado` → `12`; `selic` → `11`, `12`, `432`; `ipca` → `12`, `433`) e `resolveMacroStartDate()` filtra a partir do mês de aplicação mais antigo.
+- **Skeletons nativos (`loading.tsx`) em todas as rotas:** todas as 4 rotas autenticadas (`src/app/(app)/loading.tsx`, `carteira/loading.tsx`, `proventos/loading.tsx` e `configuracoes/loading.tsx`) possuem boundaries dedicados de Suspense com skeletons alinhados ao layout real.
+- **Feedback instantâneo de navegação (`useLinkStatus`):** `NavigationFeedbackProvider` e `useNavLinkPending` (`src/components/layout/navigation-feedback.tsx`) combinam estado otimista imediato (`0ms`) no clique com `useLinkStatus()` nativo do Next.js 16, exibindo uma barra superior esmeralda de `2px` (`#10B981`) e spinner discreto no item correspondente tanto na `Sidebar` quanto no **Floating Glass Pill Dock** (`BottomNav`) mobile.
 
 ---
 
@@ -87,10 +107,11 @@ O Lastro compartilha um cache global de cotações por símbolo (`quotes_cache`)
 
 ## Provedores Gratuitos e Cadeia de Fallback
 
-Todas as requisições externas possuem timeout de **8 segundos** (`AbortSignal.timeout(8_000)`) e nunca quebram a renderização em caso de falha — quando há cache anterior disponível, o ativo é marcado como `isStale: true` / `stale: true`.
+Todas as requisições externas de cotação/macro possuem timeout de **8 segundos** (`AbortSignal.timeout(8_000)`), enquanto a busca ao vivo em `/api/quotes/search` utiliza timeout curto de **4 segundos** para manter a UI responsiva. Falhas nunca quebram a renderização — quando há cache anterior disponível, o ativo é marcado como `isStale: true` / `stale: true`.
 
 | Domínio | Provedor Primário | Fallback Automático | Observações do Código |
 | :--- | :--- | :--- | :--- |
+| **Busca de Tickers (`/api/quotes/search`)** | Catálogo local (`228` ativos, `0ms`) + Yahoo `search` (`4s`) / Binance Vision (`/ticker/price`, cache `1h`) | Retorna matches locais ou lista vazia (`200 OK`) | Permite informar código customizado no `TickerCombobox` mesmo offline |
 | **Ações/FIIs/ETFs/BDRs (BR & EUA)** | `yahoo-finance2` em lote único (`quote(symbols)`) | Chamadas individuais concorrentes em blocos de 5 | Evita que 1 ticker inválido invalide o lote inteiro |
 | **Câmbio (`USDBRL=X`)** | Yahoo Finance (`USDBRL=X`) | AwesomeAPI (`economia.awesomeapi.com.br/json/last/USD-BRL`) | Executado automaticamente quando `USDBRL=X` falha no lote do Yahoo |
 | **Criptoativos (`*USDT`)** | Binance Vision (`data-api.binance.vision/api/v3/ticker/24hr`) | 1. Par individual na Binance (se lote der HTTP 400)<br>2. CoinGecko (`api.coingecko.com/api/v3/simple/price`) | `USDTUSDT` vai direto para CoinGecko (`tether`); mapa local com 15 moedas (`BTC`, `ETH`, `SOL`, `BNB`, `XRP`, `ADA`, `DOGE`, `AVAX`, `LINK`, `USDT`, `USDC`, `LTC`, `DOT`, `MATIC`/`POL`) |
@@ -113,7 +134,7 @@ Todas as requisições externas possuem timeout de **8 segundos** (`AbortSignal.
 
 - **Base anual:** `252` dias úteis (`BUSINESS_DAYS_PER_YEAR`).
 - **Títulos resgatados (`status === "redeemed"`):** retornam `redeemed_amount` fixo com rendimento diário zerado.
-- **Títulos vencidos:** o cálculo é limitado automaticamente à `maturity_date` caso ela seja anterior à data atual (`America/Sao_Paulo`).
+- **Títulos vencidos:** o cálculo é limitado automaticamente à `maturity_at` caso ela seja anterior à data atual (`America/Sao_Paulo`).
 - **Indexadores:**
   - `cdi`: acumulação diária da série `12` multiplicada por `rate / 100`.
   - `selic`: acumulação diária da série `11` multiplicada por `rate / 100`, com fallback para a série `432` (Meta Selic anual convertida para equivalente diário em base 252).

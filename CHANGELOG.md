@@ -6,10 +6,37 @@ O formato é baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.
 
 ---
 
-## [Não lançado]
+## [1.2.0] - 2026-12-11
 
 ### Adicionado
-- Documentação completa do projeto (`README.md`, `docs/`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `LICENSE`, `CHANGELOG.md` e templates em `.github/`).
+- **Visão Geral estratégica (`/`):** card unificado da **Estratégia Ativa** (`AllocationCard`) exibindo todas as classes da estratégia (inclusive zeradas), valor faltante em `R$` sem vender ativos (*Para equilibrar sem vender* via `calculateStrategyGap`) e atalho em 1 toque para lançar diretamente em classes zeradas.
+- **Resumo Mensal tabular (`DividendsMonthlyTable`):** exibição 100% numérica dos proventos mensais com alternância rápida entre os últimos `6` e `12` meses em `/proventos`.
+
+### Alterado
+- **Estética Swiss Fintech 100% numérica/tabular (zero gráficos):** simplificação da Visão Geral (`/`) para Patrimônio Total, **2 KPIs compactos** (*Total Investido* e *Proventos no Mês*), Estratégia Ativa e Maiores Posições; remoção definitiva de componentes visuais de gráficos na interface.
+- **Sincronização da documentação:** atualização completa de `README.md`, `CHANGELOG.md` e `docs/*` refletindo 100% do estado real do código, banco de dados, APIs e decisões arquiteturais.
+
+---
+
+## [1.1.0] - 2026-12-11
+
+### Adicionado
+- **Metas de Alocação e Calculadora de Aporte (`/carteira?aba=metas`):** nova aba **Metas & Aporte** (`AllocationPlanView`) com 3 presets de referência educacional (*Blindada (All Weather)*, *Renda Passiva BR* e *Crescimento Global*), editor personalizado de percentuais (soma exata de 100%), persistência em `user_settings` (`allocation_preset` e `allocation_targets` JSONB via `saveAllocationPlan`) e calculadora de rebalanceamento somente por compra (`calculateRebalancePlan` com fechamento exato ao centavo).
+- **Proventos v2 (`/proventos`):** 4º KPI **Yield on Cost (12m)** calculado sobre o custo elegível de Renda Variável ativa (excluindo cripto) e **Ranking por Ativo** (`DividendsRankingCard`) com filtros `12 meses`, `Este ano` e `Tudo` (`computeDividendsAnalytics`).
+- **Suíte de testes de alocação e proventos:** adição de `scripts/test-allocation-calc.ts` validando metas, `calculateRebalancePlan`, `calculateStrategyGap` e `computeDividendsAnalytics`.
+
+---
+
+## [1.0.0] - 2026-12-11
+
+### Adicionado
+- **Busca híbrida de tickers (`TickerCombobox` + `GET /api/quotes/search`):** busca instantânea (`0ms`) no catálogo local de **228 ativos** (BR/EUA/Cripto) combinada com consulta debounced (`250ms`) ao Yahoo Finance `search` (timeout de 4s) e lista de pares `*USDT` da Binance Vision (cache em memória de 1h), com lista inline estável no iOS Safari e fallback silencioso.
+- **Navegação mobile e feedback instantâneo:** novo **Floating Glass Pill Dock** (`BottomNav`) em telas mobile respeitando *safe-area*, skeletons `loading.tsx` nativos em todas as 4 rotas autenticadas (`/`, `/carteira`, `/proventos`, `/configuracoes`) e barra superior esmeralda (`#10B981`) integrada a `useLinkStatus`.
+- **Migração de privilégios (`supabase/migrations/20261211_fix_grants.sql`):** script idempotente para corrigir `GRANT`s e RLS em projetos pré-existentes (`42501: permission denied`).
+
+### Alterado
+- **Alinhamento ao schema oficial do PostgreSQL (`supabase/schema.sql`):** consolidação de 9 tipos `ENUM` nativos, colunas nativas em `dividends` (incluindo `external_key`, `payment_date`, `dividend_type`, `status`, `source`), `unit_price`/`executed_at` em `transactions`, `total_invested` mantido por trigger em `variable_assets`, e `maturity_at`/`issuer NOT NULL` em `fixed_income_assets`.
+- **Otimizações de SSR e Banco:** deduplicação de autenticação via `getAuthenticatedUser()` (`React.cache`), renderização SSR 100% não bloqueante em `/` e `/carteira`, leitura condicional de `macro_rates_cache` (ignorada quando não há Renda Fixa ativa) e responsividade refinada para viewports de `375px`.
 
 ---
 
@@ -20,6 +47,6 @@ O formato é baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.
 - **Visão Geral (`/`):** patrimônio consolidado em BRL, resultado acumulado, variação diária, alocação percentual por classe e maiores posições.
 - **Carteira (`/carteira`):** suporte a 7 classes de Renda Variável (`acao_br`, `fii`, `etf_br`, `bdr`, `stock_us`, `etf_us`, `cripto`) com recálculo de custódia/preço médio via trigger no PostgreSQL, além de Renda Fixa (`cdb`, `lci`, `lca`, `tesouro_selic`, `tesouro_ipca`, `tesouro_prefixado`, `debenture`, `outro`) com cálculo em base 252 dias úteis e suporte a resgates.
 - **Coleta de Mercado e Cache:** atualização server-side via `yahoo-finance2`, `data-api.binance.vision` + fallback CoinGecko, AwesomeAPI (USD/BRL) e Banco Central SGS (`12`, `11`, `433`, `432`), com cache global em `quotes_cache` (TTL 15 min + janelas de pregão) e `macro_rates_cache` (TTL 12h).
-- **Proventos (`/proventos`):** modelo híbrido com sincronização automática dos últimos 90 dias (`/api/dividends/sync`), fila de confirmação/descarte, lançamento manual e gráfico SVG dos últimos 12 meses.
+- **Proventos (`/proventos`):** modelo híbrido com sincronização automática dos últimos 90 dias (`/api/dividends/sync`), fila de confirmação/descarte, lançamento manual e histórico mensal dos últimos 12 meses.
 - **Configurações e Exportação (`/configuracoes`):** tema claro/escuro/sistema e modo privacidade sincronizados em `user_settings`, sincronização manual com cooldown de 60s e exportação CSV padrão pt-BR (`/api/export/csv`) com proteção contra Formula Injection.
-- **PWA e Deploy:** manifesto em `src/app/manifest.ts`, ícones gerados por `scripts/generate-icons.mjs`, suporte a *safe-area* no iOS/Android e configuração de região `gru1` em `vercel.json`.
+- **PWA e Deploy:** manifesto em `src/app/manifest.ts`, ícones PWA em `public/icons/`, suporte a *safe-area* no iOS/Android e configuração de região `gru1` em `vercel.json`.

@@ -37,10 +37,14 @@ Guia rápido para diagnosticar problemas comuns em desenvolvimento local e em pr
 
 ---
 
-## 4. Erro ao salvar ativos, transações ou configurações (RLS / Schema)
-- **Sintoma:** mensagens como *"Não foi possível registrar o ativo"* ou *"Não foi possível salvar a movimentação"* em um projeto Supabase recém-criado.
-- **Causa:** tabelas, trigger de preço médio ou políticas RLS ainda não aplicados no banco, ou `user_id` sem política de `INSERT`/`SELECT`/`UPDATE`/`DELETE` para `auth.uid()`.
-- **Solução:** revise [Banco de Dados e RLS](./banco-de-dados.md) e confirme no SQL Editor / Table Editor do Supabase se todas as 7 tabelas existem e têm RLS configurada (Veja o script em [`../supabase/schema.sql`](../supabase/schema.sql).).
+## 4. Erro ao salvar ou consultar ativos (`42501: permission denied` / RLS / Schema)
+- **Sintoma:** mensagens como *"Não foi possível consultar o ativo na carteira."*, *"Não foi possível registrar o ativo"* ou *"Não foi possível salvar a movimentação"*, acompanhadas do código PostgreSQL/PostgREST **`42501: permission denied for table variable_assets`** (ou outra tabela de `public`).
+- **Causa:**
+  1. As tabelas do schema `public` foram criadas sem privilégios `GRANT` explícitos para os papéis `authenticated` e `service_role`, fazendo o PostgREST rejeitar a operação já na primeira consulta (`SELECT`).
+  2. Ou o schema/trigger/políticas RLS ainda não foram aplicados no projeto Supabase.
+- **Solução:**
+  1. Se o banco já possui dados/tabelas criados anteriormente, execute no SQL Editor do Supabase o script idempotente [`../supabase/migrations/20261211_fix_grants.sql`](../supabase/migrations/20261211_fix_grants.sql) — ele concede os `GRANT`s corretos, garante RLS ativa em todas as 7 tabelas e executa `NOTIFY pgrst, 'reload schema'` sem apagar nenhum dado.
+  2. Em projetos novos (ou para consolidar também ENUMs, triggers e colunas), aplique ou reexecute [`../supabase/schema.sql`](../supabase/schema.sql) e revise [Banco de Dados e RLS](./banco-de-dados.md).
 
 ---
 
@@ -68,3 +72,13 @@ Guia rápido para diagnosticar problemas comuns em desenvolvimento local e em pr
 ## 8. `next build` falhando por importação de `yahoo-finance2` ou `admin.ts` no cliente
 - **Causa:** apenas relevante se você estiver desenvolvendo novos componentes — `src/lib/supabase/admin.ts` e serviços de mercado usam `import "server-only"`.
 - **Solução:** nunca importe módulos de `src/lib/market/*` ou `src/lib/supabase/admin.ts` em Client Components (`"use client"`). Use Server Components, Server Actions ou os Route Handlers existentes.
+
+---
+
+## 9. Ícone do PWA desatualizado no iOS (Safari)
+- **Sintoma:** após atualizar ícones em `public/icons/` ou o `src/app/manifest.ts`, o atalho já salvo na Tela de Início do iPhone/iPad continua exibindo o ícone anterior.
+- **Causa:** o iOS armazena em cache local persistente o ícone capturado no momento em que o atalho PWA foi criado e não o renova automaticamente.
+- **Solução:**
+  1. Remova o atalho antigo do **Lastro** da Tela de Início do iOS.
+  2. Abra a URL de produção no **Safari** e recarregue a página.
+  3. Toque em **Compartilhar > Adicionar à Tela de Início** novamente para registrar o ícone atualizado.

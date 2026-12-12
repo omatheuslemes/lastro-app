@@ -22,6 +22,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { Money, Percent } from "@/components/ui-lastro/money";
+import { formatPercent } from "@/lib/format";
 import {
   FIXED_INCOME_TYPE_LABELS,
   formatFixedIncomeRate,
@@ -70,7 +71,7 @@ function FixedIncomeActionsBody({
   const router = useRouter();
   const [mode, setMode] = useState<"overview" | "redeem" | "delete">("overview");
   const [redeemedAmountRaw, setRedeemedAmountRaw] = useState(() =>
-    asset.grossBalance.toFixed(2).replace(".", ","),
+    asset.netAmount.toFixed(2).replace(".", ","),
   );
   const [redeemedAt, setRedeemedAt] = useState(() => getTodayIsoSaoPaulo());
   const [isProcessing, setIsProcessing] = useState(false);
@@ -131,14 +132,54 @@ function FixedIncomeActionsBody({
     }
   }
 
+  const irRatePctLabel = formatPercent(asset.irRate * 100, { digits: 1 });
+  const iofRatePctLabel = formatPercent(asset.iofRate * 100, { digits: 0 });
+  const taxBracketLabel = asset.isTaxExempt
+    ? "Isento"
+    : asset.iofRate > 0
+      ? `IOF ${iofRatePctLabel} + IR ${irRatePctLabel}`
+      : `IR ${irRatePctLabel}`;
+
   return (
     <>
       <DialogHeader>
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           <DialogTitle className="min-w-0 truncate">{asset.name}</DialogTitle>
-          <Badge variant="outline" className="shrink-0">
+          <Badge variant="outline" className="h-5 shrink-0 px-1.5 text-[10px]">
             {FIXED_INCOME_TYPE_LABELS[asset.type]}
           </Badge>
+          {asset.isEmergencyFund && (
+            <Badge
+              variant="outline"
+              className="h-5 shrink-0 px-1.5 text-[10px] font-normal"
+            >
+              Reserva
+            </Badge>
+          )}
+          {asset.isTaxExempt && (
+            <Badge
+              variant="outline"
+              className="h-5 shrink-0 px-1.5 text-[10px] font-normal"
+            >
+              Isento IR
+            </Badge>
+          )}
+          {asset.maturityStatus === "soon" && (
+            <Badge
+              variant="outline"
+              className="h-5 shrink-0 border-amber-500/40 bg-amber-500/10 px-1.5 text-[10px] font-normal text-amber-700 dark:text-amber-400 font-numeric"
+            >
+              Vence em {asset.daysToMaturity ?? 0}d
+            </Badge>
+          )}
+          {asset.maturityStatus === "expired" && (
+            <Badge
+              variant="outline"
+              className="h-5 shrink-0 border-loss/40 bg-loss/10 px-1.5 text-[10px] font-normal text-loss"
+            >
+              Vencido
+            </Badge>
+          )}
         </div>
         <DialogDescription className="truncate">
           {asset.issuer ? `${asset.issuer} · ` : ""}
@@ -146,26 +187,72 @@ function FixedIncomeActionsBody({
         </DialogDescription>
       </DialogHeader>
 
-      {/* Resumo financeiro */}
-      <div className="grid w-full min-w-0 grid-cols-1 gap-2.5 sm:grid-cols-2">
-        <div className="min-w-0 rounded-lg border bg-muted/20 p-3">
-          <p className="text-xs text-muted-foreground">Saldo bruto atual</p>
-          <p className="mt-1 truncate text-base font-semibold tracking-tight">
-            <Money value={asset.grossBalance} />
-          </p>
-          <p className="mt-0.5 truncate text-[11px] text-muted-foreground font-numeric">
-            Aplicado: <Money value={asset.investedAmount} />
-          </p>
+      {/* Tabela numérica limpa: Investido, Bruto, Impostos e Líquido Estimado */}
+      <div className="w-full min-w-0 divide-y overflow-hidden rounded-lg border text-xs">
+        <div className="flex min-w-0 items-center justify-between gap-2 px-3 py-2.5">
+          <span className="truncate text-muted-foreground">Valor Investido</span>
+          <span className="shrink-0 font-medium text-foreground">
+            <Money value={asset.investedAmount} />
+          </span>
         </div>
 
-        <div className="min-w-0 rounded-lg border bg-muted/20 p-3">
-          <p className="text-xs text-muted-foreground">Rendimento bruto</p>
-          <p className="mt-1 truncate text-base font-semibold tracking-tight">
-            <Money value={asset.totalGain} signed tone />
-          </p>
-          <p className="mt-0.5 truncate text-xs">
-            <Percent value={asset.totalGainPercent} signed tone />
-          </p>
+        <div className="flex min-w-0 items-center justify-between gap-2 px-3 py-2.5">
+          <div className="min-w-0">
+            <p className="truncate text-muted-foreground">Saldo Bruto</p>
+            <p className="mt-0.5 truncate text-[11px] text-muted-foreground font-numeric">
+              Bruto: <Money value={asset.grossYield} signed tone /> (
+              <Percent value={asset.totalGainPercent} signed tone />)
+            </p>
+          </div>
+          <span className="shrink-0 font-medium text-foreground">
+            <Money value={asset.grossAmount} />
+          </span>
+        </div>
+
+        <div className="flex min-w-0 items-center justify-between gap-2 px-3 py-2.5">
+          <div className="min-w-0">
+            <p className="truncate text-muted-foreground">Impostos Estimados</p>
+            <p className="mt-0.5 truncate text-[11px] text-muted-foreground font-numeric">
+              {taxBracketLabel}
+              {!asset.isTaxExempt ? ` · ${asset.elapsedDays}d corridos` : ""}
+            </p>
+          </div>
+          <div className="shrink-0 text-right font-numeric">
+            {asset.isTaxExempt ? (
+              <span className="font-medium text-gain">Isento</span>
+            ) : (
+              <>
+                <p className="font-medium text-foreground">
+                  <Money
+                    value={
+                      asset.totalTaxAmount > 0 ? -asset.totalTaxAmount : 0
+                    }
+                  />
+                </p>
+                {asset.iofAmount > 0 && (
+                  <p className="mt-0.5 text-[11px] text-muted-foreground">
+                    IOF <Money value={asset.iofAmount} /> · IR{" "}
+                    <Money value={asset.irAmount} />
+                  </p>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+
+        <div className="flex min-w-0 items-center justify-between gap-2 bg-muted/25 px-3 py-3">
+          <div className="min-w-0">
+            <p className="truncate font-semibold text-foreground">
+              Líquido Estimado
+            </p>
+            <p className="mt-0.5 truncate text-[11px]">
+              <Money value={asset.netYield} signed tone /> (
+              <Percent value={asset.netGainPercent} signed tone />)
+            </p>
+          </div>
+          <span className="shrink-0 text-base font-semibold tracking-tight text-foreground font-numeric">
+            <Money value={asset.netAmount} className="font-semibold" />
+          </span>
         </div>
       </div>
 

@@ -73,6 +73,10 @@ const { computeDividendsAnalytics } = await import(
   "../src/lib/dividends/dividend-ranking"
 );
 
+const { calculateMagicNumbers } = await import(
+  "../src/lib/dividends/magic-number"
+);
+
 function assertPlanFinite(
   plan: ReturnType<typeof calculateRebalancePlan>,
   label: string,
@@ -634,6 +638,256 @@ function assertPlanFinite(
   );
 }
 
+// ---------------------------------------------------------------------------
+// 7. Reserva de Emergência Separada (exclusão em StrategyGap e RebalancePlan)
+// ---------------------------------------------------------------------------
+{
+  const targets = {
+    acao_br: 50,
+    fii: 0,
+    etf_br: 0,
+    bdr: 0,
+    stock_us: 0,
+    etf_us: 0,
+    cripto: 0,
+    renda_fixa: 50,
+  };
+
+  // Patrimônio total real = R$ 20.000:
+  // - Ações BR: R$ 8.000
+  // - RF Reserva de Emergência (is_emergency_fund = true): R$ 10.000 (excluída das metas!)
+  // - RF Estratégia (is_emergency_fund = false): R$ 2.000
+  // => strategyPatrimonyBrl = R$ 10.000 (80% Ações BR, 20% Renda Fixa)
+  const snapshotWithEmergency = {
+    totalPatrimonyBrl: 20_000,
+    emergencyFundBrl: 10_000,
+    strategyPatrimonyBrl: 10_000,
+    strategyClassTotals: {
+      acao_br: 8_000,
+      fii: 0,
+      etf_br: 0,
+      bdr: 0,
+      stock_us: 0,
+      etf_us: 0,
+      cripto: 0,
+      renda_fixa: 2_000,
+    },
+    groups: [],
+  };
+
+  const gap = calculateStrategyGap(snapshotWithEmergency, targets);
+  assert.equal(gap.totalPatrimonyBrl, 10_000);
+  assert.equal(gap.balancedTotalBrl, 16_000); // 8.000 / 0.50
+  assert.equal(gap.totalMissingBrl, 6_000); // faltam R$ 6.000 em RF (e não 0 como seria se somasse a reserva!)
+
+  const rfGapRow = gap.rows.find((r) => r.assetClass === "renda_fixa");
+  assert.ok(rfGapRow);
+  assert.equal(rfGapRow.currentValueBrl, 2_000);
+  assert.equal(rfGapRow.currentPct, 20);
+  assert.equal(rfGapRow.missingBrl, 6_000);
+  assert.equal(rfGapRow.status, "underweight");
+
+  const plan = calculateRebalancePlan(snapshotWithEmergency, targets, 2_000);
+  assertPlanFinite(plan, "Rebalance excluindo Reserva de Emergência");
+  assert.equal(plan.totalPatrimonyBrl, 10_000);
+  assert.equal(plan.projectedTotal, 12_000);
+  assert.equal(plan.totalSuggestedBrl, 2_000);
+
+  const rfPlanRow = plan.rows.find((r) => r.assetClass === "renda_fixa");
+  const acaoPlanRow = plan.rows.find((r) => r.assetClass === "acao_br");
+  assert.ok(rfPlanRow && acaoPlanRow);
+  // 100% do aporte de R$ 2.000 vai para Renda Fixa da estratégia (pois Ações BR já tem R$ 8.000 > meta R$ 6.000)
+  assert.equal(rfPlanRow.suggestedBrl, 2_000);
+  assert.equal(acaoPlanRow.suggestedBrl, 0);
+
+  // Carteira composta 100% por Reserva de Emergência => strategyPatrimonyBrl = 0 (sem NaN/Infinity)
+  const onlyEmergencySnapshot = {
+    totalPatrimonyBrl: 15_000,
+    strategyPatrimonyBrl: 0,
+    strategyClassTotals: {
+      acao_br: 0,
+      fii: 0,
+      etf_br: 0,
+      bdr: 0,
+      stock_us: 0,
+      etf_us: 0,
+      cripto: 0,
+      renda_fixa: 0,
+    },
+    groups: [],
+  };
+  const onlyEmergencyGap = calculateStrategyGap(onlyEmergencySnapshot, targets);
+  assert.equal(onlyEmergencyGap.totalPatrimonyBrl, 0);
+  assert.equal(onlyEmergencyGap.totalMissingBrl, 0);
+
+  const onlyEmergencyPlan = calculateRebalancePlan(
+    onlyEmergencySnapshot,
+    targets,
+    1_000,
+  );
+  assertPlanFinite(onlyEmergencyPlan, "100% Reserva de Emergência com aporte");
+  assert.equal(onlyEmergencyPlan.totalSuggestedBrl, 1_000);
+}
+
+// ---------------------------------------------------------------------------
+// 8. Número Mágico / Bola de Neve (calculateMagicNumbers)
+// ---------------------------------------------------------------------------
+{
+  // Cenário do critério de aceite:
+  // - MXRF11: cota R$ 10,00 pagando R$ 0,10 => magicNumber = 100, com 40 cotas =>
+  //   missingQty = 60, progressPct = 40%, estimatedCostBrl = 600, achieved = false
+  // - HGLG11: cota R$ 10,00 pagando R$ 0,10 => magicNumber = 100, com 120 cotas =>
+  //   achieved = true, selfBuyingUnits = 1.2, missingQty = 0
+  // - BBAS3: cota R$ 25,00 pagando R$ 0,50 (mais recente) vs R$ 0,25 (antigo) =>
+  //   magicNumber = 50, com 40 cotas => progressPct = 80% (deve vir ANTES de MXRF11 40%!)
+  // - BTC (cripto) e ativo sem provento confirmado => filtrados fora
+  const magicRows = calculateMagicNumbers(
+    [
+      {
+        ticker: "MXRF11",
+        asset_class: "fii",
+        quantity: 40,
+        currentPriceBrl: 10,
+      },
+      {
+        ticker: "HGLG11",
+        asset_class: "fii",
+        quantity: 120,
+        currentPriceBrl: 10,
+      },
+      {
+        ticker: "BBAS3",
+        asset_class: "acao_br",
+        quantity: 40,
+        currentPriceBrl: 25,
+      },
+      {
+        ticker: "BTC",
+        asset_class: "cripto",
+        quantity: 1,
+        currentPriceBrl: 500_000,
+      },
+      {
+        ticker: "WEGE3",
+        asset_class: "acao_br",
+        quantity: 30,
+        currentPriceBrl: 40,
+      },
+    ],
+    [
+      {
+        ticker: "MXRF11",
+        status: "confirmed",
+        amount_per_unit: 0.1,
+        payment_date: "2026-11-15",
+        currency: "BRL",
+      },
+      {
+        ticker: "HGLG11",
+        status: "confirmed",
+        amount_per_unit: 0.1,
+        payment_date: "2026-11-15",
+        currency: "BRL",
+      },
+      {
+        ticker: "BBAS3",
+        status: "confirmed",
+        amount_per_unit: 0.25,
+        payment_date: "2026-08-20",
+        currency: "BRL",
+      },
+      {
+        ticker: "BBAS3",
+        status: "confirmed",
+        amount_per_unit: 0.5,
+        payment_date: "2026-11-25",
+        currency: "BRL",
+      },
+      // Provento pendente de WEGE3 não deve entrar até ser confirmado
+      {
+        ticker: "WEGE3",
+        status: "pending_confirmation",
+        amount_per_unit: 0.4,
+        payment_date: "2026-11-28",
+        currency: "BRL",
+      },
+    ],
+    5.5,
+  );
+
+  // Ordem esperada: não atingidos por progressPct desc (BBAS3 80% > MXRF11 40%), depois atingidos (HGLG11)
+  assert.deepEqual(
+    magicRows.map((r) => r.ticker),
+    ["BBAS3", "MXRF11", "HGLG11"],
+  );
+
+  const mxrf = magicRows.find((r) => r.ticker === "MXRF11");
+  assert.ok(mxrf);
+  assert.equal(mxrf.magicNumber, 100);
+  assert.equal(mxrf.currentQty, 40);
+  assert.equal(mxrf.missingQty, 60);
+  assert.equal(mxrf.progressPct, 40);
+  assert.equal(mxrf.estimatedCostBrl, 600);
+  assert.equal(mxrf.achieved, false);
+  assert.equal(mxrf.selfBuyingUnits, 0.4);
+
+  const hglg = magicRows.find((r) => r.ticker === "HGLG11");
+  assert.ok(hglg);
+  assert.equal(hglg.magicNumber, 100);
+  assert.equal(hglg.currentQty, 120);
+  assert.equal(hglg.missingQty, 0);
+  assert.equal(hglg.estimatedCostBrl, 0);
+  assert.equal(hglg.achieved, true);
+  assert.equal(hglg.selfBuyingUnits, 1.2);
+
+  // Teste USD (stock_us fracionário) + proteção contra fxUsdBrl = null
+  const usdRowsWithFx = calculateMagicNumbers(
+    [
+      {
+        ticker: "SCHD",
+        asset_class: "etf_us",
+        quantity: 12.4,
+        currentPriceBrl: 150, // US$ 30 * R$ 5,00
+      },
+    ],
+    [
+      {
+        ticker: "SCHD",
+        status: "confirmed",
+        amount_per_unit: 0.6, // US$ 0.60 * R$ 5,00 = R$ 3,00 => magicNumber = 50
+        payment_date: "2026-10-01",
+        currency: "USD",
+      },
+    ],
+    5.0,
+  );
+  assert.equal(usdRowsWithFx.length, 1);
+  assert.equal(usdRowsWithFx[0]?.magicNumber, 50);
+  assert.equal(usdRowsWithFx[0]?.missingQty, 37.6);
+
+  const usdRowsWithoutFx = calculateMagicNumbers(
+    [
+      {
+        ticker: "SCHD",
+        asset_class: "etf_us",
+        quantity: 12.4,
+        currentPriceBrl: 150,
+      },
+    ],
+    [
+      {
+        ticker: "SCHD",
+        status: "confirmed",
+        amount_per_unit: 0.6,
+        payment_date: "2026-10-01",
+        currency: "USD",
+      },
+    ],
+    null,
+  );
+  assert.equal(usdRowsWithoutFx.length, 0);
+}
+
 console.log(
-  "OK: todos os testes de metas, rebalanceamento (centavos exatos), strategy gap e Proventos v2 passaram!",
+  "OK: todos os testes de metas, rebalanceamento, Reserva de Emergência, strategy gap, Proventos v2 e Número Mágico passaram!",
 );

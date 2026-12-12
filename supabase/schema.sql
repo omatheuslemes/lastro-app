@@ -104,13 +104,15 @@ CREATE TABLE IF NOT EXISTS public.user_settings (
     OR allocation_preset IN ('all_weather', 'renda_br', 'crescimento_global', 'custom')
   ),
   allocation_targets  jsonb,
+  monthly_income_goal numeric CHECK (monthly_income_goal IS NULL OR monthly_income_goal > 0),
   created_at          timestamptz NOT NULL DEFAULT now(),
   updated_at          timestamptz NOT NULL DEFAULT now()
 );
 
 ALTER TABLE public.user_settings
   ADD COLUMN IF NOT EXISTS allocation_preset text,
-  ADD COLUMN IF NOT EXISTS allocation_targets jsonb;
+  ADD COLUMN IF NOT EXISTS allocation_targets jsonb,
+  ADD COLUMN IF NOT EXISTS monthly_income_goal numeric CHECK (monthly_income_goal IS NULL OR monthly_income_goal > 0);
 
 -- -----------------------------------------------------------------------------
 -- 3. Renda variável
@@ -162,15 +164,21 @@ CREATE TABLE IF NOT EXISTS public.fixed_income_assets (
   indexer          public.fixed_income_indexer NOT NULL,
   rate             numeric NOT NULL CHECK (rate >= 0),
   invested_amount  numeric NOT NULL CHECK (invested_amount > 0),
-  applied_at       date NOT NULL,
-  maturity_at      date,
-  status           public.fixed_income_status NOT NULL DEFAULT 'active',
-  redeemed_amount  numeric CHECK (redeemed_amount IS NULL OR redeemed_amount >= 0),
-  redeemed_at      date,
-  notes            text,
-  created_at       timestamptz NOT NULL DEFAULT now(),
-  updated_at       timestamptz NOT NULL DEFAULT now()
+  applied_at         date NOT NULL,
+  maturity_at        date,
+  is_tax_exempt      boolean NOT NULL DEFAULT false,
+  is_emergency_fund  boolean NOT NULL DEFAULT false,
+  status             public.fixed_income_status NOT NULL DEFAULT 'active',
+  redeemed_amount    numeric CHECK (redeemed_amount IS NULL OR redeemed_amount >= 0),
+  redeemed_at        date,
+  notes              text,
+  created_at         timestamptz NOT NULL DEFAULT now(),
+  updated_at         timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE public.fixed_income_assets
+  ADD COLUMN IF NOT EXISTS is_tax_exempt boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS is_emergency_fund boolean NOT NULL DEFAULT false;
 
 CREATE INDEX IF NOT EXISTS fixed_income_assets_user_id_idx ON public.fixed_income_assets (user_id);
 CREATE INDEX IF NOT EXISTS fixed_income_assets_user_status_idx

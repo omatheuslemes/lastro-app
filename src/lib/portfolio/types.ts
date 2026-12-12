@@ -1,3 +1,4 @@
+import type { FixedIncomeMaturityStatus } from "@/lib/market/fixed-income-calc";
 import type {
   AssetClass,
   Currency,
@@ -147,6 +148,22 @@ export function inferFixedIncomeType(
   return indexer === "cdi" ? "cdb" : "outro";
 }
 
+/**
+ * Identifica se o tipo selecionado ou o prefixo do nome indica título isento de IR
+ * (`LCI`, `LCA`, `CRI` ou `CRA`).
+ */
+export function isAutoTaxExemptFixedIncome(
+  name: string,
+  type?: FixedIncomeType | "auto" | null,
+): boolean {
+  if (type === "lci" || type === "lca") {
+    return true;
+  }
+  const trimmed = name.trim();
+  if (!trimmed) return false;
+  return /^(LCI|LCA|CRI|CRA)(\b|[\s\-_/0-9]|$)/i.test(trimmed);
+}
+
 export interface VariableAssetPosition {
   id: string;
   ticker: string;
@@ -183,14 +200,29 @@ export interface FixedIncomePosition {
   investedAmount: number;
   appliedAt: string;
   maturityDate: string | null;
+  isTaxExempt: boolean;
+  isEmergencyFund: boolean;
   status: FixedIncomeStatus;
   notes: string | null;
   grossBalance: number;
+  grossAmount: number;
+  grossYield: number;
+  elapsedDays: number;
+  iofRate: number;
+  iofAmount: number;
+  irRate: number;
+  irAmount: number;
+  totalTaxAmount: number;
+  netAmount: number;
+  netYield: number;
+  netGainPercent: number;
   totalGain: number;
   totalGainPercent: number;
   dailyGain: number;
   dailyGainPercent: number;
   usedRatesUntil: string | null;
+  daysToMaturity: number | null;
+  maturityStatus: FixedIncomeMaturityStatus;
 }
 
 export interface VariablePortfolioGroup {
@@ -226,6 +258,13 @@ export interface PortfolioSnapshot {
   totalGainPercent: number;
   totalDayChangeBrl: number;
   totalDayChangePercent: number;
+  totalFixedIncomeGrossBrl: number;
+  totalFixedIncomeNetBrl: number;
+  emergencyFundBrl: number;
+  emergencyFundGrossBrl: number;
+  emergencyFundNetBrl: number;
+  strategyPatrimonyBrl: number;
+  strategyClassTotals: Record<PortfolioClassKey, number>;
   usdBrlRate: number | null;
   usdBrlUpdatedAt: string | null;
   missingFxRate: boolean;

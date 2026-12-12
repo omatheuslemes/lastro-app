@@ -9,6 +9,8 @@ import { AddDividendDialog } from "@/components/dividends/add-dividend-dialog";
 import { ConfirmedDividendsList } from "@/components/dividends/confirmed-dividends-list";
 import { DividendsMonthlyTable } from "@/components/dividends/dividends-monthly-table";
 import { DividendsRankingCard } from "@/components/dividends/dividends-ranking-card";
+import { IncomeGoalCard } from "@/components/dividends/income-goal-card";
+import { MagicNumberCard } from "@/components/dividends/magic-number-card";
 import { PendingDividendsQueue } from "@/components/dividends/pending-dividends-queue";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -24,6 +26,9 @@ export function DividendsView({ overview }: { overview: DividendsOverview }) {
   const router = useRouter();
   const [isSyncing, setIsSyncing] = useState(false);
   const [isAddOpen, setIsAddOpen] = useState(false);
+  const [analyticsTab, setAnalyticsTab] = useState<"ranking" | "magic_number">(
+    "ranking",
+  );
 
   async function handleSyncDividends() {
     if (isSyncing) return;
@@ -187,6 +192,12 @@ export function DividendsView({ overview }: { overview: DividendsOverview }) {
         </Card>
       </section>
 
+      {/* Meta de Renda Mensal (100% numérica, sem barra gráfica) */}
+      <IncomeGoalCard
+        monthlyIncomeGoal={overview.monthlyIncomeGoal}
+        monthlyAverage12mBrl={overview.monthlyAverage12mBrl}
+      />
+
       {/* Fila de confirmação rápida (sempre no topo quando houver pendentes) */}
       <PendingDividendsQueue items={overview.pendingQueue} />
 
@@ -196,8 +207,46 @@ export function DividendsView({ overview }: { overview: DividendsOverview }) {
         total12mBrl={overview.last12MonthsTotalBrl}
       />
 
-      {/* Ranking tabular de pagadores por ativo */}
-      <DividendsRankingCard ranking={overview.assetRanking} />
+      {/* Seletor segmentado: Ranking | Número Mágico */}
+      <div className="w-full min-w-0 space-y-3">
+        <div
+          role="tablist"
+          aria-label="Análise por ativo"
+          className="grid w-full min-w-0 grid-cols-2 rounded-lg border bg-muted p-0.5 sm:inline-grid sm:w-auto sm:min-w-[280px]"
+        >
+          {(
+            [
+              { key: "ranking", label: "Ranking" },
+              { key: "magic_number", label: "Número Mágico" },
+            ] as const
+          ).map((tab) => {
+            const isSelected = analyticsTab === tab.key;
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                role="tab"
+                aria-selected={isSelected}
+                onClick={() => setAnalyticsTab(tab.key)}
+                className={cn(
+                  "h-8 min-w-0 truncate rounded-md px-3 text-xs font-medium transition-colors sm:text-sm",
+                  isSelected
+                    ? "border border-border bg-card text-foreground"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {analyticsTab === "ranking" ? (
+          <DividendsRankingCard ranking={overview.assetRanking} />
+        ) : (
+          <MagicNumberCard items={overview.magicNumbers} />
+        )}
+      </div>
 
       {/* Histórico de proventos confirmados */}
       <ConfirmedDividendsList

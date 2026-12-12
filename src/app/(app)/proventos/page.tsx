@@ -13,7 +13,9 @@ export default async function ProventosPage() {
 
   return (
     <>
-      <PortfolioAutoRefresh enabled={overview.missingFxRate} />
+      <PortfolioAutoRefresh
+        enabled={overview.missingFxRate || overview.missingAssetQuotes}
+      />
       <DividendsView overview={overview} />
     </>
   );

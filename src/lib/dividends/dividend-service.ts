@@ -7,6 +7,7 @@ import type { Dividend, QuoteCacheRow, VariableAsset } from "@/types/database";
 
 import { round2, stripDividendMetaEnvelope } from "./dividend-meta";
 import { computeDividendsAnalytics } from "./dividend-ranking";
+import { calculateMagicNumbers } from "./magic-number";
 import type {
   DividendAssetOption,
   DividendDisplayType,
@@ -81,7 +82,7 @@ export async function getDividendsOverview(
 ): Promise<DividendsOverview> {
   const supabase = await createClient();
 
-  const [dividendsRes, assetsRes, fxRes] = await Promise.all([
+  const [dividendsRes, assetsRes, settingsRes] = await Promise.all([
     supabase
       .from("dividends")
       .select(
@@ -94,15 +95,15 @@ export async function getDividendsOverview(
     supabase
       .from("variable_assets")
       .select(
-        "id, ticker, name, asset_class, currency, quantity, average_price, total_invested",
+        "id, ticker, quote_symbol, name, asset_class, currency, quantity, average_price, total_invested",
       )
       .eq("user_id", userId)
       .order("ticker", { ascending: true }),
     supabase
-      .from("quotes_cache")
-      .select("symbol, price")
-      .eq("symbol", FX_USDBRL_SYMBOL)
-      .maybeSingle(),
+      .from("user_settings")
+      .select("monthly_income_goal")
+      .eq("user_id", userId)
+      .limit(1),
   ]);
 
   const rawDividends = (dividendsRes.data ?? []) as Pick<
@@ -127,6 +128,7 @@ export async function getDividendsOverview(
     VariableAsset,
     | "id"
     | "ticker"
+    | "quote_symbol"
     | "name"
     | "asset_class"
     | "currency"
@@ -134,6 +136,35 @@ export async function getDividendsOverview(
     | "average_price"
     | "total_invested"
   >[];
+
+  const rawGoal = settingsRes.data?.[0]?.monthly_income_goal;
+  const parsedGoal =
+    rawGoal !== null && rawGoal !== undefined ? safeFinite(rawGoal, 0) : 0;
+  const monthlyIncomeGoal = parsedGoal > 0 ? round2(parsedGoal) : null;
+
+  const eligibleActiveAssets = assets.filter(
+    (a) => safeFinite(a.quantity, 0) > 0 && a.asset_class !== "cripto",
+  );
+
+  const quoteSymbolsSet = new Set<string>([FX_USDBRL_SYMBOL]);
+  for (const asset of eligibleActiveAssets) {
+    if (asset.quote_symbol?.trim()) {
+      quoteSymbolsSet.add(asset.quote_symbol.trim().toUpperCase());
+    }
+  }
+
+  const quotesRes = await supabase
+    .from("quotes_cache")
+    .select("symbol, price")
+    .in("symbol", Array.from(quoteSymbolsSet));
+
+  const quotesBySymbol = new Map<string, number>();
+  for (const row of (quotesRes.data ?? []) as Pick<QuoteCacheRow, "symbol" | "price">[]) {
+    const price = safeFinite(row.price, 0);
+    if (row.symbol && price > 0) {
+      quotesBySymbol.set(row.symbol.trim().toUpperCase(), price);
+    }
+  }
 
   const assetsById = new Map<string, (typeof assets)[number]>();
   const assetsByTicker = new Map<string, (typeof assets)[number]>();
@@ -153,11 +184,19 @@ export async function getDividendsOverview(
   );
 
   // NUNCA chama API externa (refreshQuotes) no SSR: usa apenas o cache disponível.
-  const fxRow = (fxRes.data as Pick<QuoteCacheRow, "symbol" | "price"> | null) ?? null;
-  const rawFxPrice = fxRow ? safeFinite(fxRow.price, 0) : 0;
+  const rawFxPrice = quotesBySymbol.get(FX_USDBRL_SYMBOL) ?? 0;
   const usdBrlRate = rawFxPrice > 0 ? rawFxPrice : null;
   const missingFxRate =
     (hasActiveUsdDividend || hasActiveUsdEligibleAsset) && usdBrlRate === null;
+
+  let missingAssetQuotes = false;
+  for (const asset of eligibleActiveAssets) {
+    const sym = asset.quote_symbol?.trim().toUpperCase() ?? "";
+    if (!sym || !quotesBySymbol.has(sym)) {
+      missingAssetQuotes = true;
+      break;
+    }
+  }
 
   const pendingQueue: DividendItem[] = [];
   const confirmedList: DividendItem[] = [];
@@ -289,6 +328,31 @@ export async function getDividendsOverview(
     usdBrlRate,
   });
 
+  const magicNumbers = calculateMagicNumbers(
+    eligibleActiveAssets.map((a) => {
+      const sym = a.quote_symbol?.trim().toUpperCase() ?? "";
+      const nativePrice = sym ? (quotesBySymbol.get(sym) ?? 0) : 0;
+      const currentPriceBrl =
+        a.currency === "USD"
+          ? usdBrlRate && usdBrlRate > 0
+            ? nativePrice * usdBrlRate
+            : 0
+          : nativePrice;
+
+      return {
+        id: a.id,
+        ticker: a.ticker,
+        name: a.name,
+        asset_class: a.asset_class,
+        currency: a.currency,
+        quantity: safeFinite(a.quantity, 0),
+        currentPriceBrl,
+      };
+    }),
+    confirmedList,
+    usdBrlRate,
+  );
+
   // Opções para o modal rápido: prioriza ativos em custódia, com fallback para todos cadastrados.
   const activeOptions = assets.filter((a) => safeFinite(a.quantity, 0) > 0);
   const optionSource = activeOptions.length > 0 ? activeOptions : assets;
@@ -308,12 +372,15 @@ export async function getDividendsOverview(
     yearTotalBrl,
     last12MonthsTotalBrl,
     monthlyAverage12mBrl,
+    monthlyIncomeGoal,
     eligibleInvestedBrl: analytics.eligibleInvestedBrl,
     portfolioYoC12m: analytics.portfolioYoC12m,
     assetRanking: analytics.assetRanking,
+    magicNumbers,
     monthlySeries,
     usdBrlRate,
     missingFxRate,
+    missingAssetQuotes,
     assetOptions,
   };
 }

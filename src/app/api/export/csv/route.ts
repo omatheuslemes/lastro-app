@@ -85,9 +85,9 @@ async function buildPortfolioCsv(userId: string): Promise<string> {
           "",
           csvNumber(item.investedAmount, { minDecimals: 2, maxDecimals: 2 }),
           formatFixedIncomeRate(item.indexer, item.rate),
-          csvNumber(item.grossBalance, { minDecimals: 2, maxDecimals: 2 }),
-          csvNumber(item.totalGain, { minDecimals: 2, maxDecimals: 2 }),
-          csvNumber(item.totalGainPercent, { minDecimals: 2, maxDecimals: 2 }),
+          csvNumber(item.netAmount, { minDecimals: 2, maxDecimals: 2 }),
+          csvNumber(item.netYield, { minDecimals: 2, maxDecimals: 2 }),
+          csvNumber(item.netGainPercent, { minDecimals: 2, maxDecimals: 2 }),
         ]);
       }
     }

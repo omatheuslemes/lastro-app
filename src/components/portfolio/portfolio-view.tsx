@@ -21,7 +21,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui-lastro/empty-state";
 import { Money, Percent } from "@/components/ui-lastro/money";
-import { formatBRL, formatQuantity } from "@/lib/format";
+import { formatBRL, formatPercent, formatQuantity } from "@/lib/format";
 import type { AllocationTargetsMap } from "@/lib/portfolio/allocation-targets";
 import type {
   FixedIncomePosition,
@@ -651,108 +651,261 @@ export function PortfolioView({
                               Taxa
                             </th>
                             <th className="px-4 py-2.5 text-right font-medium">
-                              Aplicado
+                              Valor Investido
                             </th>
                             <th className="px-4 py-2.5 text-right font-medium">
                               Saldo Bruto
                             </th>
                             <th className="px-4 py-2.5 text-right font-medium">
-                              Rendimento
+                              Impostos Est.
+                            </th>
+                            <th className="px-4 py-2.5 text-right font-medium">
+                              Líquido Estimado
                             </th>
                           </tr>
                         </thead>
                         <tbody className="divide-y">
-                          {group.items.map((item) => (
-                            <tr
-                              key={item.id}
-                              onClick={() => setSelectedFixedId(item.id)}
-                              tabIndex={0}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter" || e.key === " ") {
-                                  e.preventDefault();
-                                  setSelectedFixedId(item.id);
-                                }
-                              }}
-                              className="cursor-pointer transition-colors hover:bg-muted/30 focus-visible:bg-muted/30 focus-visible:outline-none"
-                            >
-                              <td className="max-w-[260px] px-4 py-3">
-                                <p className="truncate font-medium">
-                                  {item.name}
-                                </p>
-                                <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                                  {item.issuer ?? "Emissor não informado"}
-                                </p>
-                              </td>
-                              <td className="px-4 py-3 text-right text-xs font-medium font-numeric">
-                                {formatFixedIncomeRate(item.indexer, item.rate)}
-                              </td>
-                              <td className="px-4 py-3 text-right">
-                                <Money value={item.investedAmount} />
-                              </td>
-                              <td className="px-4 py-3 text-right font-medium">
-                                <Money value={item.grossBalance} />
-                              </td>
-                              <td className="px-4 py-3 text-right">
-                                <p className="font-medium">
-                                  <Money value={item.totalGain} signed tone />
-                                </p>
-                                <p className="text-xs">
-                                  <Percent
-                                    value={item.totalGainPercent}
-                                    signed
-                                    tone
-                                  />
-                                </p>
-                              </td>
-                            </tr>
-                          ))}
+                          {group.items.map((item) => {
+                            const irLabel = formatPercent(item.irRate * 100, {
+                              digits: 1,
+                            });
+                            const taxLabel = item.isTaxExempt
+                              ? "Isento"
+                              : item.iofRate > 0
+                                ? `IOF+IR ${irLabel}`
+                                : `IR ${irLabel}`;
+
+                            return (
+                              <tr
+                                key={item.id}
+                                onClick={() => setSelectedFixedId(item.id)}
+                                tabIndex={0}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter" || e.key === " ") {
+                                    e.preventDefault();
+                                    setSelectedFixedId(item.id);
+                                  }
+                                }}
+                                className="cursor-pointer transition-colors hover:bg-muted/30 focus-visible:bg-muted/30 focus-visible:outline-none"
+                              >
+                                <td className="max-w-[270px] px-4 py-3">
+                                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                                    <span className="truncate font-medium">
+                                      {item.name}
+                                    </span>
+                                    {item.isEmergencyFund && (
+                                      <Badge
+                                        variant="outline"
+                                        className="h-4 shrink-0 px-1.5 text-[10px] font-normal"
+                                      >
+                                        Reserva
+                                      </Badge>
+                                    )}
+                                    {item.isTaxExempt && (
+                                      <Badge
+                                        variant="outline"
+                                        className="h-4 shrink-0 px-1.5 text-[10px] font-normal"
+                                      >
+                                        Isento IR
+                                      </Badge>
+                                    )}
+                                    {item.maturityStatus === "soon" && (
+                                      <Badge
+                                        variant="outline"
+                                        className="h-4 shrink-0 border-amber-500/40 bg-amber-500/10 px-1.5 text-[10px] font-normal text-amber-700 dark:text-amber-400 font-numeric"
+                                      >
+                                        Vence em {item.daysToMaturity ?? 0}d
+                                      </Badge>
+                                    )}
+                                    {item.maturityStatus === "expired" && (
+                                      <Badge
+                                        variant="outline"
+                                        className="h-4 shrink-0 border-loss/40 bg-loss/10 px-1.5 text-[10px] font-normal text-loss"
+                                      >
+                                        Vencido
+                                      </Badge>
+                                    )}
+                                  </div>
+                                  <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                                    {item.issuer ?? "Emissor não informado"}
+                                  </p>
+                                </td>
+                                <td className="px-4 py-3 text-right text-xs font-medium font-numeric">
+                                  {formatFixedIncomeRate(item.indexer, item.rate)}
+                                </td>
+                                <td className="px-4 py-3 text-right">
+                                  <Money value={item.investedAmount} />
+                                </td>
+                                <td className="px-4 py-3 text-right">
+                                  <Money value={item.grossAmount} />
+                                </td>
+                                <td className="px-4 py-3 text-right">
+                                  {item.isTaxExempt ? (
+                                    <span className="text-xs font-medium text-gain">
+                                      Isento
+                                    </span>
+                                  ) : (
+                                    <div>
+                                      <p className="text-xs font-medium">
+                                        <Money
+                                          value={
+                                            item.totalTaxAmount > 0
+                                              ? -item.totalTaxAmount
+                                              : 0
+                                          }
+                                        />
+                                      </p>
+                                      <p className="text-[11px] text-muted-foreground font-numeric">
+                                        {taxLabel}
+                                      </p>
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="px-4 py-3 text-right">
+                                  <p className="font-semibold font-numeric">
+                                    <Money
+                                      value={item.netAmount}
+                                      className="font-semibold"
+                                    />
+                                  </p>
+                                  <p className="text-xs">
+                                    <Money
+                                      value={item.netYield}
+                                      signed
+                                      tone
+                                    />{" "}
+                                    <span className="text-muted-foreground">
+                                      ·
+                                    </span>{" "}
+                                    <Percent
+                                      value={item.netGainPercent}
+                                      signed
+                                      tone
+                                    />
+                                  </p>
+                                </td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>
 
                     {/* Mobile: Renda Fixa */}
                     <div className="divide-y md:hidden">
-                      {group.items.map((item) => (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => setSelectedFixedId(item.id)}
-                          className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors active:bg-muted/40"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <p className="truncate text-sm font-medium">
-                              {item.name}
-                            </p>
-                            <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                              {item.issuer ? `${item.issuer} · ` : ""}
-                              <span className="font-numeric">
-                                {formatFixedIncomeRate(item.indexer, item.rate)}
-                              </span>
-                            </p>
-                            <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                              Aplicado: <Money value={item.investedAmount} />
-                            </p>
-                          </div>
+                      {group.items.map((item) => {
+                        const irLabel = formatPercent(item.irRate * 100, {
+                          digits: 1,
+                        });
+                        const taxLabel = item.isTaxExempt
+                          ? "Isento"
+                          : item.iofRate > 0
+                            ? `IOF+IR ${irLabel}`
+                            : `IR ${irLabel}`;
+                        const hasBadges =
+                          item.isEmergencyFund ||
+                          item.isTaxExempt ||
+                          item.maturityStatus === "soon" ||
+                          item.maturityStatus === "expired";
 
-                          <div className="flex shrink-0 items-center gap-2 text-right">
-                            <div>
-                              <p className="text-sm font-semibold">
-                                <Money value={item.grossBalance} />
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => setSelectedFixedId(item.id)}
+                            className="flex w-full min-w-0 items-center justify-between gap-2.5 px-4 py-3 text-left transition-colors active:bg-muted/40"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <p className="truncate text-sm font-medium">
+                                {item.name}
                               </p>
-                              <p className="mt-0.5 text-xs">
-                                <Money value={item.totalGain} signed tone />{" "}
-                                <span className="text-muted-foreground">·</span>{" "}
-                                <Percent
-                                  value={item.totalGainPercent}
-                                  signed
-                                  tone
-                                />
+                              {hasBadges && (
+                                <div className="mt-1 flex flex-wrap items-center gap-1">
+                                  {item.isEmergencyFund && (
+                                    <Badge
+                                      variant="outline"
+                                      className="h-4 px-1.5 text-[10px] font-normal"
+                                    >
+                                      Reserva
+                                    </Badge>
+                                  )}
+                                  {item.isTaxExempt && (
+                                    <Badge
+                                      variant="outline"
+                                      className="h-4 px-1.5 text-[10px] font-normal"
+                                    >
+                                      Isento IR
+                                    </Badge>
+                                  )}
+                                  {item.maturityStatus === "soon" && (
+                                    <Badge
+                                      variant="outline"
+                                      className="h-4 border-amber-500/40 bg-amber-500/10 px-1.5 text-[10px] font-normal text-amber-700 dark:text-amber-400 font-numeric"
+                                    >
+                                      Vence em {item.daysToMaturity ?? 0}d
+                                    </Badge>
+                                  )}
+                                  {item.maturityStatus === "expired" && (
+                                    <Badge
+                                      variant="outline"
+                                      className="h-4 border-loss/40 bg-loss/10 px-1.5 text-[10px] font-normal text-loss"
+                                    >
+                                      Vencido
+                                    </Badge>
+                                  )}
+                                </div>
+                              )}
+                              <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                                {item.issuer ? `${item.issuer} · ` : ""}
+                                <span className="font-numeric">
+                                  {formatFixedIncomeRate(item.indexer, item.rate)}
+                                </span>
+                              </p>
+                              <p className="mt-0.5 truncate text-[11px] text-muted-foreground font-numeric">
+                                Inv. <Money value={item.investedAmount} /> ·
+                                Bruto <Money value={item.grossAmount} />
                               </p>
                             </div>
-                            <ChevronRight className="size-4 text-muted-foreground" />
-                          </div>
-                        </button>
-                      ))}
+
+                            <div className="flex shrink-0 items-center gap-1.5 text-right">
+                              <div>
+                                <p className="text-sm font-semibold font-numeric">
+                                  <Money
+                                    value={item.netAmount}
+                                    className="font-semibold"
+                                  />
+                                </p>
+                                <p className="mt-0.5 text-xs">
+                                  <Money value={item.netYield} signed tone />{" "}
+                                  <span className="text-muted-foreground">·</span>{" "}
+                                  <Percent
+                                    value={item.netGainPercent}
+                                    signed
+                                    tone
+                                  />
+                                </p>
+                                <p className="mt-0.5 text-[11px] text-muted-foreground font-numeric">
+                                  {item.isTaxExempt ? (
+                                    "Isento"
+                                  ) : (
+                                    <>
+                                      {taxLabel} ·{" "}
+                                      <Money
+                                        value={
+                                          item.totalTaxAmount > 0
+                                            ? -item.totalTaxAmount
+                                            : 0
+                                        }
+                                      />
+                                    </>
+                                  )}
+                                </p>
+                              </div>
+                              <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+                            </div>
+                          </button>
+                        );
+                      })}
                     </div>
                   </Card>
                 )}

@@ -37,6 +37,7 @@ import {
   FIXED_INCOME_TYPE_LABELS,
   VARIABLE_ASSET_CLASSES,
   getTodayIsoSaoPaulo,
+  isAutoTaxExemptFixedIncome,
   parseLocaleDecimal,
   type FixedIncomePosition,
 } from "@/lib/portfolio/types";
@@ -225,6 +226,21 @@ function AddAssetDialogBody({
   );
   const [fiMaturityAt, setFiMaturityAt] = useState(
     editingFixedIncome?.maturityDate?.slice(0, 10) ?? "",
+  );
+  const [fiIsTaxExempt, setFiIsTaxExempt] = useState<boolean>(
+    editingFixedIncome?.isTaxExempt ?? false,
+  );
+  const [fiTaxExemptTouched, setFiTaxExemptTouched] = useState<boolean>(
+    editingFixedIncome
+      ? editingFixedIncome.isTaxExempt ||
+          isAutoTaxExemptFixedIncome(
+            editingFixedIncome.name,
+            editingFixedIncome.type,
+          )
+      : false,
+  );
+  const [fiIsEmergencyFund, setFiIsEmergencyFund] = useState<boolean>(
+    editingFixedIncome?.isEmergencyFund ?? false,
   );
   const [fiNotes, setFiNotes] = useState(editingFixedIncome?.notes ?? "");
   const [showRfAdvanced, setShowRfAdvanced] = useState(
@@ -467,6 +483,8 @@ function AddAssetDialogBody({
         investedAmount,
         appliedAt: fiAppliedAt,
         maturityAt: fiMaturityAt.trim() || null,
+        isTaxExempt: fiIsTaxExempt,
+        isEmergencyFund: fiIsEmergencyFund,
         notes: fiNotes.trim() || null,
       };
 
@@ -826,7 +844,15 @@ function AddAssetDialogBody({
                 <Input
                   id="rf-name"
                   value={fiName}
-                  onChange={(e) => setFiName(e.target.value)}
+                  onChange={(e) => {
+                    const nextName = e.target.value;
+                    setFiName(nextName);
+                    if (!fiTaxExemptTouched) {
+                      setFiIsTaxExempt(
+                        isAutoTaxExemptFixedIncome(nextName, fiType),
+                      );
+                    }
+                  }}
                   placeholder="CDB Liquidez Diária"
                   className="h-9 w-full min-w-0"
                 />
@@ -918,6 +944,54 @@ function AddAssetDialogBody({
               </div>
             </div>
 
+            {/* Tributação e Reserva de Emergência */}
+            <div className="w-full min-w-0 divide-y rounded-lg border">
+              <label
+                htmlFor="rf-tax-exempt"
+                className="flex w-full min-w-0 cursor-pointer items-start justify-between gap-3 px-3 py-2.5 transition-colors hover:bg-muted/30"
+              >
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-medium text-foreground">
+                    Isento de IR
+                  </p>
+                  <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
+                    LCI, LCA, CRI ou CRA (0% de IOF e IR)
+                  </p>
+                </div>
+                <input
+                  id="rf-tax-exempt"
+                  type="checkbox"
+                  checked={fiIsTaxExempt}
+                  onChange={(e) => {
+                    setFiTaxExemptTouched(true);
+                    setFiIsTaxExempt(e.target.checked);
+                  }}
+                  className="mt-0.5 size-4 shrink-0 cursor-pointer rounded border-border accent-foreground"
+                />
+              </label>
+
+              <label
+                htmlFor="rf-emergency-fund"
+                className="flex w-full min-w-0 cursor-pointer items-start justify-between gap-3 px-3 py-2.5 transition-colors hover:bg-muted/30"
+              >
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-medium text-foreground">
+                    Reserva de Emergência
+                  </p>
+                  <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
+                    Soma no patrimônio, mas não entra na meta da estratégia
+                  </p>
+                </div>
+                <input
+                  id="rf-emergency-fund"
+                  type="checkbox"
+                  checked={fiIsEmergencyFund}
+                  onChange={(e) => setFiIsEmergencyFund(e.target.checked)}
+                  className="mt-0.5 size-4 shrink-0 cursor-pointer rounded border-border accent-foreground"
+                />
+              </label>
+            </div>
+
             {/* Opções avançadas RF */}
             <div className="w-full min-w-0 rounded-lg border">
               <button
@@ -942,9 +1016,15 @@ function AddAssetDialogBody({
                       <Label htmlFor="rf-type">Tipo do título</Label>
                       <Select
                         value={fiType}
-                        onValueChange={(val) =>
-                          setFiType(val as FixedIncomeType | "auto")
-                        }
+                        onValueChange={(val) => {
+                          const nextType = val as FixedIncomeType | "auto";
+                          setFiType(nextType);
+                          if (!fiTaxExemptTouched) {
+                            setFiIsTaxExempt(
+                              isAutoTaxExemptFixedIncome(fiName, nextType),
+                            );
+                          }
+                        }}
                       >
                         <SelectTrigger id="rf-type" className="h-9 w-full min-w-0">
                           <SelectValue />

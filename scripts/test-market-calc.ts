@@ -1,13 +1,78 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import * as nodeModule from "node:module";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { calculateFixedIncome } from "../src/lib/market/fixed-income-calc";
-import { shouldRefreshQuote } from "../src/lib/market/market-hours";
-import {
+import type { MacroRatesCache, QuoteCacheRow } from "../src/types/database";
+
+const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
+const PROJECT_ROOT = path.resolve(SCRIPT_DIR, "..");
+
+interface ResolveContext {
+  parentURL?: string;
+}
+
+type NextResolveFn = (specifier: string, context: ResolveContext) => unknown;
+
+type RegisterHooksFn = (hooks: {
+  resolve: (
+    specifier: string,
+    context: ResolveContext,
+    nextResolve: NextResolveFn,
+  ) => unknown;
+}) => void;
+
+const registerHooks = (
+  nodeModule as unknown as { registerHooks?: RegisterHooksFn }
+).registerHooks;
+
+registerHooks?.({
+  resolve(
+    specifier: string,
+    context: ResolveContext,
+    nextResolve: NextResolveFn,
+  ) {
+    if (specifier.startsWith("@/")) {
+      const mapped = path.join(PROJECT_ROOT, "src", specifier.slice(2));
+      for (const candidate of [mapped, `${mapped}.ts`, `${mapped}.tsx`]) {
+        if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+          return nextResolve(pathToFileURL(candidate).href, context);
+        }
+      }
+    }
+
+    if (
+      (specifier.startsWith("./") || specifier.startsWith("../")) &&
+      context.parentURL?.startsWith("file:")
+    ) {
+      const parentDir = path.dirname(fileURLToPath(context.parentURL));
+      const resolvedBase = path.resolve(parentDir, specifier);
+      if (!fs.existsSync(resolvedBase)) {
+        for (const ext of [".ts", ".tsx"]) {
+          const withExt = `${resolvedBase}${ext}`;
+          if (fs.existsSync(withExt) && fs.statSync(withExt).isFile()) {
+            return nextResolve(pathToFileURL(withExt).href, context);
+          }
+        }
+      }
+    }
+
+    return nextResolve(specifier, context);
+  },
+});
+
+const {
+  calculateFixedIncome,
+  calculateFixedIncomeTaxes,
+  calculateMaturityStatus,
+} = await import("../src/lib/market/fixed-income-calc");
+const { shouldRefreshQuote } = await import("../src/lib/market/market-hours");
+const {
   classifyQuoteSymbol,
   FX_USDBRL_SYMBOL,
   normalizeAssetSymbol,
-} from "../src/lib/market/symbols";
-import type { MacroRatesCache, QuoteCacheRow } from "../src/types/database";
+} = await import("../src/lib/market/symbols");
 
 function makeCachedQuote(symbol: string, updatedAt: string): QuoteCacheRow {
   return {
@@ -30,6 +95,17 @@ function assertAllFinite(result: ReturnType<typeof calculateFixedIncome>, label:
     "totalGainPercent",
     "dailyGain",
     "dailyGainPercent",
+    "elapsedDays",
+    "grossAmount",
+    "grossYield",
+    "iofRate",
+    "iofAmount",
+    "irRate",
+    "irAmount",
+    "totalTaxAmount",
+    "netAmount",
+    "netYield",
+    "netGainPercent",
   ] as const) {
     assert.equal(
       Number.isFinite(result[key]),
@@ -256,4 +332,156 @@ function assertAllFinite(result: ReturnType<typeof calculateFixedIncome>, label:
   }
 }
 
-console.log("OK: todos os testes de símbolos, pregão/cache e renda fixa passaram!");
+// ---------------------------------------------------------------------------
+// 4. Renda Fixa Líquida (IOF Regressivo, IR Regressivo, Isentos e Vencimento)
+// ---------------------------------------------------------------------------
+{
+  // Dia 15: IOF 50% (0.50) + IR 22,5% (0.225) sobre (rendimentoBruto - iof)
+  const day15Tax = calculateFixedIncomeTaxes({
+    investedAmount: 1_000,
+    grossAmount: 1_100,
+    elapsedDays: 15,
+    isTaxExempt: false,
+  });
+  assert.equal(day15Tax.iofRate, 0.5);
+  assert.equal(day15Tax.iofAmount, 50);
+  assert.equal(day15Tax.irRate, 0.225);
+  assert.equal(day15Tax.irAmount, 11.25);
+  assert.equal(day15Tax.totalTaxAmount, 61.25);
+  assert.equal(day15Tax.netAmount, 1_038.75);
+  assert.equal(day15Tax.netYield, 38.75);
+
+  // Dia 200: IOF 0% + IR 20% (0.20)
+  const day200Tax = calculateFixedIncomeTaxes({
+    investedAmount: 1_000,
+    grossAmount: 1_200,
+    elapsedDays: 200,
+    isTaxExempt: false,
+  });
+  assert.equal(day200Tax.iofRate, 0);
+  assert.equal(day200Tax.iofAmount, 0);
+  assert.equal(day200Tax.irRate, 0.2);
+  assert.equal(day200Tax.irAmount, 40);
+  assert.equal(day200Tax.netAmount, 1_160);
+  assert.equal(day200Tax.netYield, 160);
+
+  // Dia 800: IOF 0% + IR 15% (0.15)
+  const day800Tax = calculateFixedIncomeTaxes({
+    investedAmount: 1_000,
+    grossAmount: 1_300,
+    elapsedDays: 800,
+    isTaxExempt: false,
+  });
+  assert.equal(day800Tax.iofRate, 0);
+  assert.equal(day800Tax.iofAmount, 0);
+  assert.equal(day800Tax.irRate, 0.15);
+  assert.equal(day800Tax.irAmount, 45);
+  assert.equal(day800Tax.netAmount, 1_255);
+  assert.equal(day800Tax.netYield, 255);
+
+  // Título isento (LCI/LCA/CRI/CRA): is_tax_exempt = true => 0% IOF e 0% IR
+  const exemptTax = calculateFixedIncomeTaxes({
+    investedAmount: 1_000,
+    grossAmount: 1_150,
+    elapsedDays: 15,
+    isTaxExempt: true,
+  });
+  assert.equal(exemptTax.iofRate, 0);
+  assert.equal(exemptTax.iofAmount, 0);
+  assert.equal(exemptTax.irRate, 0);
+  assert.equal(exemptTax.irAmount, 0);
+  assert.equal(exemptTax.totalTaxAmount, 0);
+  assert.equal(exemptTax.netAmount, 1_150);
+  assert.equal(exemptTax.netYield, 150);
+
+  // Integração ponta a ponta em calculateFixedIncome (dias 15, 200, 800, isento e vencimento)
+  const preDay15 = calculateFixedIncome(
+    {
+      indexer: "prefixado",
+      rate: 12,
+      invested_amount: 10_000,
+      applied_at: "2026-01-01",
+      maturity_at: "2026-01-30", // 14 dias após asOfDate => soon
+      is_tax_exempt: false,
+    },
+    [],
+    { asOfDate: "2026-01-16" },
+  );
+  assertAllFinite(preDay15, "Prefixado dia 15");
+  assert.equal(preDay15.elapsedDays, 15);
+  assert.equal(preDay15.iofRate, 0.5);
+  assert.equal(preDay15.irRate, 0.225);
+  assert.equal(preDay15.netAmount < preDay15.grossAmount, true);
+  assert.equal(preDay15.daysToMaturity, 14);
+  assert.equal(preDay15.maturityStatus, "soon");
+
+  const preDay200 = calculateFixedIncome(
+    {
+      indexer: "prefixado",
+      rate: 12,
+      invested_amount: 10_000,
+      applied_at: "2026-01-01",
+      maturity_at: "2027-01-01",
+      is_tax_exempt: false,
+    },
+    [],
+    { asOfDate: "2026-07-20" }, // 200 dias corridos
+  );
+  assertAllFinite(preDay200, "Prefixado dia 200");
+  assert.equal(preDay200.elapsedDays, 200);
+  assert.equal(preDay200.iofRate, 0);
+  assert.equal(preDay200.irRate, 0.2);
+  assert.equal(preDay200.maturityStatus, "ok");
+
+  const preDay800 = calculateFixedIncome(
+    {
+      indexer: "prefixado",
+      rate: 12,
+      invested_amount: 10_000,
+      applied_at: "2024-01-01",
+      is_tax_exempt: false,
+    },
+    [],
+    { asOfDate: "2026-03-11" }, // 800 dias corridos
+  );
+  assertAllFinite(preDay800, "Prefixado dia 800");
+  assert.equal(preDay800.elapsedDays, 800);
+  assert.equal(preDay800.iofRate, 0);
+  assert.equal(preDay800.irRate, 0.15);
+  assert.equal(preDay800.daysToMaturity, null);
+  assert.equal(preDay800.maturityStatus, "ok");
+
+  const lciExempt = calculateFixedIncome(
+    {
+      indexer: "prefixado",
+      rate: 12,
+      invested_amount: 10_000,
+      applied_at: "2026-01-01",
+      is_tax_exempt: true,
+    },
+    [],
+    { asOfDate: "2026-01-16" },
+  );
+  assertAllFinite(lciExempt, "LCI Isenta dia 15");
+  assert.equal(lciExempt.iofRate, 0);
+  assert.equal(lciExempt.irRate, 0);
+  assert.equal(lciExempt.totalTaxAmount, 0);
+  assert.equal(lciExempt.netAmount, lciExempt.grossAmount);
+
+  assert.deepEqual(calculateMaturityStatus("2026-05-01", "2026-05-05"), {
+    daysToMaturity: -4,
+    maturityStatus: "expired",
+  });
+  assert.deepEqual(calculateMaturityStatus("2026-05-30", "2026-05-01"), {
+    daysToMaturity: 29,
+    maturityStatus: "soon",
+  });
+  assert.deepEqual(calculateMaturityStatus("2026-07-01", "2026-05-01"), {
+    daysToMaturity: 61,
+    maturityStatus: "ok",
+  });
+}
+
+console.log(
+  "OK: todos os testes de símbolos, pregão/cache, renda fixa líquida (IOF/IR/Isentos) e vencimento passaram!",
+);

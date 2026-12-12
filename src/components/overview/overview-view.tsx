@@ -162,6 +162,22 @@ export function OverviewView({
               <Money value={snapshot.totalPatrimonyBrl} />
             </p>
 
+            {snapshot.emergencyFundBrl > 0 && (
+              <p className="truncate text-xs text-muted-foreground">
+                Reserva:{" "}
+                <Money
+                  value={snapshot.emergencyFundBrl}
+                  className="font-medium text-foreground"
+                />
+                {" · "}
+                Carteira:{" "}
+                <Money
+                  value={snapshot.strategyPatrimonyBrl}
+                  className="font-medium text-foreground"
+                />
+              </p>
+            )}
+
             <div className="flex flex-wrap items-center gap-x-6 gap-y-2 border-t pt-3 text-xs">
               <div className="flex items-center gap-1.5">
                 <span className="text-muted-foreground">Variação do dia:</span>
