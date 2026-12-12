@@ -13,14 +13,14 @@ Aplicação web e PWA *mobile-first* com estética **Swiss Fintech 100% numéric
 
 ## Funcionalidades principais
 
-- **Visão Geral estratégica (`/`):** Patrimônio Total (com variação do dia e ganho acumulado), **2 KPIs compactos** (*Total Investido* e *Proventos no Mês*), card unificado da **Estratégia Ativa** (`AllocationCard` exibindo todas as classes da estratégia — inclusive as zeradas — com o cálculo de quanto falta em `R$` em *Para equilibrar sem vender* e atalho em 1 toque para lançar diretamente em classes zeradas) e **Maiores Posições** (`TopPositionsCard`).
+- **Visão Geral estratégica (`/`):** Patrimônio Total (com variação do dia, ganho acumulado e indicação discreta de `Reserva` quando houver títulos marcados como Reserva de Emergência), **2 KPIs compactos** (*Total Investido* e *Proventos no Mês*), card unificado da **Estratégia Ativa** (`AllocationCard` exibindo todas as classes da estratégia — inclusive as zeradas — com o cálculo de quanto falta em `R$` em *Para equilibrar sem vender* e atalho em 1 toque para lançar diretamente em classes zeradas) e **Maiores Posições** (`TopPositionsCard`).
 - **Carteira (`/carteira`) em duas abas:**
   - **Posições:**
     - **Renda Variável (7 classes):** Ações BR (`acao_br`), FIIs (`fii`), ETFs BR (`etf_br`), BDRs (`bdr`), Stocks EUA (`stock_us`), ETFs EUA (`etf_us`) e Cripto (`cripto`), com normalização automática de ticker e recálculo cronológico de quantidade, preço médio e `total_invested` via trigger no PostgreSQL.
-    - **Renda Fixa (8 tipos inferidos / 4 indexadores):** CDB, LCI, LCA, Tesouro Selic, Tesouro IPCA+, Tesouro Prefixado, Debênture e Outro, indexados a `% do CDI`, `% da Selic`, `IPCA + %` ou `Prefixado` (base 252 dias úteis), com suporte a resgate e histórico.
-  - **Metas & Aporte (`?aba=metas`):** 3 presets de referência educacional (*Blindada (All Weather)*, *Renda Passiva BR* e *Crescimento Global*), editor personalizado de percentuais (soma exata de 100%) e **Calculadora de Rebalanceamento somente por compra** (nunca sugere vendas).
+    - **Renda Fixa Líquida & Vencimento (8 tipos inferidos / 4 indexadores):** CDB, LCI, LCA, Tesouro Selic, Tesouro IPCA+, Tesouro Prefixado, Debênture e Outro, indexados a `% do CDI`, `% da Selic`, `IPCA + %` ou `Prefixado` (base 252 dias úteis), com cálculo oficial de **IOF regressivo** (dias `1..29`, Decreto nº 6.306/2007) + **IR regressivo** (`22,5%` a `15%`), suporte a títulos **Isentos de IR** (`is_tax_exempt`, com pré-marcação automática na UI para LCI/LCA/CRI/CRA), flag **Reserva de Emergência** (`is_emergency_fund`), badges de vencimento próximo (`<= 30 dias`) ou vencido e suporte a resgate/histórico.
+  - **Metas & Aporte (`?aba=metas`):** 3 presets de referência educacional (*Blindada (All Weather)*, *Renda Passiva BR* e *Crescimento Global*), editor personalizado de percentuais (soma exata de 100%) e **Calculadora de Rebalanceamento somente por compra** (nunca sugere vendas e **exclui automaticamente a Reserva de Emergência** da base das metas).
 - **Cadastro sem fricção (`TickerCombobox`):** catálogo local instantâneo (`0ms`, **228 ativos** BR/EUA/Cripto em `src/lib/market/ticker-catalog.ts`) combinado com busca ao vivo debounced em `GET /api/quotes/search` (Yahoo Finance `search` + cache de 1h da Binance Vision).
-- **Proventos (`/proventos`):** **4 KPIs** no topo (*Recebido no Mês*, *Recebido no Ano*, *Média Mensal (12m)* e **Yield on Cost (12m)** calculado sobre Renda Variável ativa excluindo cripto), **Ranking por Ativo** (`12 meses`, `Este ano`, `Tudo`), **Resumo Mensal** 100% tabular (`6` ou `12` meses em `DividendsMonthlyTable`), detecção automática dos últimos 90 dias (`/api/dividends/sync`) com fila de confirmação/descarte e lançamento manual.
+- **Proventos (`/proventos`):** **4 KPIs** no topo (*Recebido no Mês*, *Recebido no Ano*, *Média Mensal (12m)* e **Yield on Cost (12m)** calculado sobre Renda Variável ativa excluindo cripto), **Meta de Renda Mensal** (`IncomeGoalCard`, salva em `user_settings.monthly_income_goal`), seletor segmentado **Ranking por Ativo** (`12 meses`, `Este ano`, `Tudo`) | **Número Mágico (Bola de Neve)** (`MagicNumberCard` / `magic-number.ts`), **Resumo Mensal** 100% tabular (`6` ou `12` meses em `DividendsMonthlyTable`), detecção automática dos últimos 90 dias (`/api/dividends/sync`) com fila de confirmação/descarte e lançamento manual.
 - **Cotações server-side com cache inteligente:** TTL de **15 minutos** durante pregão aberto, respeito automático às janelas de negociação (B3, EUA, FX e Cripto 24/7) e fallback entre provedores gratuitos (`yahoo-finance2`, `data-api.binance.vision`, CoinGecko e AwesomeAPI).
 - **Séries oficiais do Banco Central (SGS/BCB):** sincronização automática com cache de **12 horas** para CDI diário (`12`), Selic diária (`11`), IPCA mensal (`433`) e Meta Selic (`432`), consultada sob demanda apenas quando há Renda Fixa ativa.
 - **Exportação CSV padrão pt-BR:** geração de arquivos UTF-8 com BOM (`;`, CRLF e proteção contra *CSV/Formula Injection*) para posição atual, movimentações e proventos confirmados, compatível com Excel e Apple Numbers.
@@ -103,11 +103,11 @@ Aplicação web e PWA *mobile-first* com estética **Swiss Fintech 100% numéric
 1. **Cadastro de Renda Variável sem fricção (`TickerCombobox` + `force-refresh`):**
    Em `/carteira` (ou pelo atalho em 1 toque em uma classe zerada no card **Estratégia Ativa** da Home), o `TickerCombobox` filtra em `0ms` o catálogo local de 228 ativos e consulta `GET /api/quotes/search` ao vivo conforme você digita. Ao salvar a compra ou venda (`recordVariableTransaction`), o ticker é normalizado (`PETR4` → `PETR4.SA`, `BRK.B` → `BRK-B`, `BTC` → `BTCUSDT`), a cotação em cache é garantida via `lookupQuote(..., { force: true })` se tiver mais de 30 segundos e, para ativos em `USD`, o par `USDBRL=X` é atualizado junto.
 2. **Metas de Alocação e Rebalanceamento somente por compra:**
-   Em `/carteira?aba=metas`, escolha um dos 3 presets educacionais (*Blindada (All Weather)*, *Renda Passiva BR* ou *Crescimento Global*) ou personalize os percentuais das 8 classes somando 100% (`saveAllocationPlan`). Ao informar um valor de aporte, a calculadora sugere a distribuição exata ao centavo proporcionalmente às classes com déficit — e na Home (`/`), o card da **Estratégia Ativa** mostra quanto falta em `R$` sem vender nenhum ativo (*Para equilibrar sem vender*).
-3. **Renda Fixa indexada ao BCB:**
-   Ao cadastrar ou editar um título (`createFixedIncomeAsset` / `updateFixedIncomeAsset`), o app dispara `syncMacroRates` buscando o histórico desde a data de aplicação (`applied_at`) nas séries SGS/BCB (`12`, `11`, `433`, `432`) e calcula o saldo bruto diário em base 252 dias úteis.
-4. **Proventos híbridos e Analytics:**
-   Em `/proventos`, o acionamento de sincronização chama `POST /api/dividends/sync`, que consulta os últimos 90 dias no Yahoo Finance, apura a quantidade em custódia na `ex_date` e insere novos eventos como `pending_confirmation` usando `external_key` idempotente na fila para você **Confirmar** ou **Descartar**, atualizando automaticamente o **Yield on Cost (12m)**, o **Ranking por Ativo** e o **Resumo Mensal** tabular.
+   Em `/carteira?aba=metas`, escolha um dos 3 presets educacionais (*Blindada (All Weather)*, *Renda Passiva BR* ou *Crescimento Global*) ou personalize os percentuais das 8 classes somando 100% (`saveAllocationPlan`). Ao informar um valor de aporte, a calculadora sugere a distribuição exata ao centavo proporcionalmente às classes com déficit (excluindo automaticamente títulos marcados como Reserva de Emergência) — e na Home (`/`), o card da **Estratégia Ativa** mostra quanto falta em `R$` sem vender nenhum ativo (*Para equilibrar sem vender*).
+3. **Renda Fixa Líquida (IOF + IR regressivo) e Vencimento:**
+   Ao cadastrar ou editar um título (`createFixedIncomeAsset` / `updateFixedIncomeAsset`), você pode marcar **Isento de IR** (pré-marcado automaticamente para LCI/LCA/CRI/CRA) e **Reserva de Emergência**, além de informar a data de vencimento (`maturity_at`). O app dispara `syncMacroRates` buscando o histórico desde `applied_at` nas séries SGS/BCB (`12`, `11`, `433`, `432`) e calcula o saldo bruto e **líquido estimado** (IOF regressivo nos dias `1..29` + IR regressivo de `22,5%` a `15%`) em base 252 dias úteis, exibindo badges de vencimento próximo (`<= 30 dias`) ou vencido.
+4. **Proventos híbridos, Meta de Renda e Número Mágico:**
+   Em `/proventos`, o acionamento de sincronização chama `POST /api/dividends/sync`, que consulta os últimos 90 dias no Yahoo Finance, apura a quantidade em custódia na `ex_date` e insere novos eventos como `pending_confirmation` usando `external_key` idempotente na fila para você **Confirmar** ou **Descartar**, atualizando automaticamente o **Yield on Cost (12m)**, a **Meta de Renda Mensal** (`IncomeGoalCard`), o seletor segmentado **Ranking por Ativo | Número Mágico (Bola de Neve)** (`MagicNumberCard`) e o **Resumo Mensal** tabular.
 5. **Exportação CSV:**
    Em `/configuracoes`, os botões de exportação chamam `GET /api/export/csv?dataset=portfolio|transactions|dividends` e baixam arquivos `lastro-<dataset>-YYYY-MM-DD.csv` prontos para abrir no Excel ou Apple Numbers.
 
@@ -129,8 +129,8 @@ lastro-app/
 │       ├── icon-maskable-512.png
 │       └── icon.svg
 ├── scripts/
-│   ├── test-allocation-calc.ts # Testes de metas, rebalanceamento, strategy gap e Proventos v2
-│   └── test-market-calc.ts     # Testes de símbolos, janelas de pregão e Renda Fixa
+│   ├── test-allocation-calc.ts # Testes de metas, Reserva excluída, rebalanceamento, gap, ranking e magic-number
+│   └── test-market-calc.ts     # Testes de símbolos, janelas de pregão, RF líquida (IOF/IR) e vencimento
 ├── supabase/
 │   ├── migrations/
 │   │   └── 20261211_fix_grants.sql # Migração idempotente de GRANTs e políticas RLS
@@ -143,7 +143,7 @@ lastro-app/
 │   │   ├── login/            # Página pública de login e cadastro
 │   │   └── manifest.ts       # Manifesto Web App (PWA)
 │   ├── components/
-│   │   ├── dividends/        # Fila de confirmação, dividends-monthly-table.tsx, dividends-ranking-card.tsx e diálogos
+│   │   ├── dividends/        # Fila de confirmação, income-goal-card.tsx, magic-number-card.tsx, dividends-monthly-table.tsx, dividends-ranking-card.tsx e diálogos
 │   │   ├── layout/           # AppShell, Sidebar, BottomNav (Floating Glass Pill Dock) e navigation-feedback.tsx
 │   │   ├── overview/         # OverviewView, AllocationCard (Estratégia Ativa) e TopPositionsCard
 │   │   ├── portfolio/        # PortfolioView, allocation-plan-view.tsx, ticker-combobox.tsx e diálogos
@@ -152,7 +152,7 @@ lastro-app/
 │   │   ├── ui/               # Primitivos shadcn/ui
 │   │   └── ui-lastro/        # Componentes numéricos padronizados (Money, Percent, KpiCard, EmptyState)
 │   ├── lib/
-│   │   ├── dividends/        # Regras de proventos, ranking/YoC 12m (dividend-ranking.ts) e sync automático
+│   │   ├── dividends/        # Regras de proventos, ranking/YoC 12m (dividend-ranking.ts), magic-number.ts e sync automático
 │   │   ├── export/           # Gerador CSV pt-BR com proteção contra Formula Injection
 │   │   ├── market/           # Normalização, catálogo local (228 ativos), janelas de pregão, cálculo RF e provedores
 │   │   ├── portfolio/        # Snapshot consolidado, metas de alocação (allocation-targets.ts) e tipos
@@ -174,9 +174,9 @@ lastro-app/
 
 | Rota | Descrição | Autenticação |
 | :--- | :--- | :---: |
-| `/` | Visão Geral (Patrimônio Total, 2 KPIs compactos, card unificado da Estratégia Ativa e Maiores Posições) | Obrigatória |
+| `/` | Visão Geral (Patrimônio Total com indicação de `Reserva`, 2 KPIs compactos, card unificado da Estratégia Ativa e Maiores Posições) | Obrigatória |
 | `/carteira` | Carteira detalhada nas abas **Posições** (`?classe=acao_br\|...\|renda_fixa`) e **Metas & Aporte** (`?aba=metas`) | Obrigatória |
-| `/proventos` | 4 KPIs (incluindo YoC 12m), fila de confirmação, Resumo Mensal tabular (`6`/`12` meses), Ranking por Ativo e histórico | Obrigatória |
+| `/proventos` | 4 KPIs (incluindo YoC 12m), Meta de Renda Mensal, seletor Ranking por Ativo \| Número Mágico, Resumo Mensal tabular (`6`/`12` meses), fila e histórico | Obrigatória |
 | `/configuracoes` | Tema, privacidade, sincronização manual de cotações/BCB e exportação CSV | Obrigatória |
 | `/login` | Autenticação e criação de conta via Supabase Auth | Pública |
 

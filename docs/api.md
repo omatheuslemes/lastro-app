@@ -238,6 +238,6 @@ Mutações disparadas diretamente por formulários e diálogos da interface util
 | Arquivo | Funções Exportadas |
 | :--- | :--- |
 | `src/app/actions/auth.ts` | `signIn`, `signUp`, `signOut`, `saveThemePreference`, `saveHideBalancesPreference` |
-| `src/app/actions/portfolio.ts` | `recordVariableTransaction`, `deleteVariableTransaction`, `getAssetTransactions`, `createFixedIncomeAsset`, `updateFixedIncomeAsset`, `redeemFixedIncomeAsset`, `deleteFixedIncomeAsset` |
-| `src/app/actions/dividends.ts` | `createManualDividend`, `confirmPendingDividend`, `dismissPendingDividend`, `deleteDividend` |
+| `src/app/actions/portfolio.ts` | `recordVariableTransaction`, `deleteVariableTransaction`, `getAssetTransactions`, `createFixedIncomeAsset`, `updateFixedIncomeAsset`, `redeemFixedIncomeAsset`, `deleteFixedIncomeAsset` *(as actions de Renda Fixa aceitam `isTaxExempt` / `is_tax_exempt` e `isEmergencyFund` / `is_emergency_fund`)* |
+| `src/app/actions/dividends.ts` | `createManualDividend`, `confirmPendingDividend`, `dismissPendingDividend`, `deleteDividend`, `saveMonthlyIncomeGoal` *(valida meta `> 0` ou `null`, grava `monthly_income_goal` em `user_settings` via upsert e revalida `/proventos`)* |
 | `src/app/actions/allocation.ts` | `saveAllocationPlan` *(valida as 8 classes com inteiros somando 100%, salva `allocation_preset` e `allocation_targets` em `user_settings` e revalida `/carteira` e `/`)* |

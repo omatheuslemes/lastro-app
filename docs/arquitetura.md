@@ -59,7 +59,7 @@ flowchart TD
 - **Server Actions (`src/app/actions/`):** concentram mutações de usuário:
   - `auth.ts`: `signIn`, `signUp`, `signOut`, preferências de tema e privacidade (`saveThemePreference`, `saveHideBalancesPreference`);
   - `portfolio.ts`: lançamento/exclusão de transações de Renda Variável e CRUD/resgate de Renda Fixa;
-  - `dividends.ts`: criação manual, confirmação, descarte e exclusão de proventos;
+  - `dividends.ts`: criação manual, confirmação, descarte, exclusão de proventos e persistência da meta de renda mensal (`saveMonthlyIncomeGoal`);
   - `allocation.ts`: persistência das metas de alocação (`saveAllocationPlan`).
 - **Route Handlers (`src/app/api/**/route.ts`):** os **6 endpoints** utilizam `export const runtime = "nodejs"` por conta de `yahoo-finance2` (também declarado em `serverExternalPackages` no `next.config.ts`). Atendem consulta unitária (`/api/quotes/lookup`), busca híbrida (`/api/quotes/search`), refresh em lote (`/api/quotes/refresh`), sync do BCB (`/api/macro/sync`), sync de proventos (`/api/dividends/sync`) e download CSV (`/api/export/csv`).
 
@@ -140,3 +140,17 @@ Todas as requisições externas de cotação/macro possuem timeout de **8 segund
   - `selic`: acumulação diária da série `11` multiplicada por `rate / 100`, com fallback para a série `432` (Meta Selic anual convertida para equivalente diário em base 252).
   - `prefixado`: fator diário `(1 + rate / 100)^(1/252)` aplicado sobre os dias úteis do período.
   - `ipca`: fator prefixado `(1 + rate / 100)^(1/252)` combinado com a variação pro-rata mensal da série `433` (IPCA).
+- **Tributação líquida (`calculateFixedIncomeTaxes`):**
+  - **IOF regressivo:** tabela oficial (Decreto nº 6.306/2007) para dias corridos `1..29` sobre o rendimento bruto (`96%` no dia 1 até `3%` no dia 29), zerado a partir do 30º dia corrido.
+  - **IR regressivo:** aplicado sobre `grossYield - iofAmount` conforme o prazo corrido (`22,5%` até 180 dias; `20%` de 181 a 360 dias; `17,5%` de 361 a 720 dias; `15%` acima de 720 dias).
+  - **Isenção (`is_tax_exempt`):** quando `true` (pré-marcado automaticamente na UI para LCI, LCA, CRI e CRA), zera IOF e IR (`netAmount = grossAmount`).
+- **Status de vencimento (`calculateMaturityStatus`):** classifica títulos ativos com `maturity_at` em `"expired"` (`daysToMaturity < 0`), `"soon"` (`0 <= daysToMaturity <= 30`) ou `"ok"`.
+- **Reserva de Emergência (`is_emergency_fund`):** compõe o Patrimônio Total (com indicação discreta de `Reserva` na Visão Geral), mas é excluída automaticamente de `strategyPatrimonyBrl` e `strategyClassTotals` nos cálculos de metas e rebalanceamento (`src/lib/portfolio/allocation-targets.ts`).
+
+---
+
+## Motor do Número Mágico (`src/lib/dividends/magic-number.ts`)
+
+- A função pura `calculateMagicNumbers(activeVariableAssets, confirmedDividends, fxUsdBrl)` calcula o efeito **Bola de Neve** usando o **último provento unitário confirmado** (`amount_per_unit > 0`, desempate por `payment_date` e `created_at`).
+- **Elegibilidade e moeda:** considera apenas posições ativas de Renda Variável (`quantity > 0`), exclui `cripto` e converte proventos em `USD` para `BRL` via `fxUsdBrl`.
+- **Fórmula:** `magicNumber = Math.max(1, Math.ceil(currentPriceBrl / lastDividendPerUnitBrl))`, `missingQty` inteiro na B3 e com 2 casas decimais em `stock_us` / `etf_us`, além de `progressPct`, `estimatedCostBrl`, `selfBuyingUnits` e `achieved`.

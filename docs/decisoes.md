@@ -62,11 +62,11 @@ Este documento registra as principais decisões técnicas tomadas no **Lastro**,
 
 ---
 
-## ADR-08 — Rebalanceamento somente por compra (metas em JSONB + funções puras)
+## ADR-08 — Rebalanceamento somente por compra e exclusão da Reserva de Emergência (metas em JSONB + funções puras)
 
-- **Contexto:** Sugerir vendas para reequilibrar uma carteira pessoal gera custos operacionais e potenciais eventos tributáveis (IR sobre ganho de capital). Além disso, cálculos financeiros precisam de comportamento previsível mesmo em carteiras vazias ou com centavos quebrados.
-- **Decisão:** Persistir o plano de alocação em `user_settings` (`allocation_preset` + `allocation_targets` em `jsonb`, validados por `validateAllocationTargets` para somar exatamente `100%` via `saveAllocationPlan`), oferecer 3 presets educacionais (*Blindada (All Weather)*, *Renda Passiva BR* e *Crescimento Global*) mais edição personalizada, e concentrar toda a matemática em funções puras sem I/O em [`src/lib/portfolio/allocation-targets.ts`](../src/lib/portfolio/allocation-targets.ts) (`calculateRebalancePlan` com fechamento exato ao centavo e `calculateStrategyGap` para calcular *Para equilibrar sem vender*).
-- **Consequências:** O aplicativo nunca sugere vendas, orienta diretamente onde aportar o próximo capital e mantém toda a lógica financeira coberta por asserções determinísticas em `scripts/test-allocation-calc.ts`.
+- **Contexto:** Sugerir vendas para reequilibrar uma carteira pessoal gera custos operacionais e potenciais eventos tributáveis (IR sobre ganho de capital). Além disso, incluir a Reserva de Emergência nas metas de longo prazo distorceria o percentual-alvo de Renda Fixa estratégica, e cálculos financeiros precisam de comportamento previsível mesmo em carteiras vazias ou com centavos quebrados.
+- **Decisão:** Persistir o plano de alocação em `user_settings` (`allocation_preset` + `allocation_targets` em `jsonb`, validados por `validateAllocationTargets` para somar exatamente `100%` via `saveAllocationPlan`), oferecer 3 presets educacionais (*Blindada (All Weather)*, *Renda Passiva BR* e *Crescimento Global*) mais edição personalizada, excluir automaticamente títulos com `is_emergency_fund = true` da base `strategyPatrimonyBrl` / `strategyClassTotals` (mantendo-os apenas no Patrimônio Total), e concentrar toda a matemática em funções puras sem I/O em [`src/lib/portfolio/allocation-targets.ts`](../src/lib/portfolio/allocation-targets.ts) (`calculateRebalancePlan` com fechamento exato ao centavo e `calculateStrategyGap` para calcular *Para equilibrar sem vender*).
+- **Consequências:** O aplicativo nunca sugere vendas, preserva a Reserva de Emergência separada da alocação estratégica, orienta diretamente onde aportar o próximo capital e mantém toda a lógica financeira coberta por asserções determinísticas em `scripts/test-allocation-calc.ts`.
 
 ---
 
@@ -75,3 +75,19 @@ Este documento registra as principais decisões técnicas tomadas no **Lastro**,
 - **Contexto:** Digitar códigos exatos de ativos (especialmente BDRs, ETFs, stocks EUA e pares cripto) gera fricção no cadastro, enquanto popovers flutuantes baseados em *portal* costumam falhar ao rolar listas em teclados virtuais do iOS Safari.
 - **Decisão:** Implementar o componente [`TickerCombobox`](../src/components/portfolio/ticker-combobox.tsx) com lista inline embutida no fluxo do modal (sem portal), filtrando instantaneamente (`0ms`) um catálogo local de **228 ativos** (`src/lib/market/ticker-catalog.ts`) e disparando busca complementar debounced (`250ms`) em `GET /api/quotes/search` (Yahoo Finance `search` com timeout de `4s` e cache em memória de `1h` da Binance Vision), sempre permitindo o uso de um código customizado caso o usuário prefira.
 - **Consequências:** Experiência instantânea ao digitar os ativos mais comuns, descoberta por nome da empresa para ativos fora do catálogo local, estabilidade total no iOS Safari e resiliência silenciosa caso provedores externos falhem.
+
+---
+
+## ADR-10 — Cálculo tributário de Renda Fixa (IOF + IR regressivo) no servidor sem dependência externa
+
+- **Contexto:** Exibir apenas o saldo bruto na Renda Fixa superestima o poder de compra real de títulos de curto e médio prazo (especialmente nos primeiros 29 dias de IOF e na alíquota de 22,5% a 15% de IR), enquanto consultar calculadoras externas adicionaria latência e fragilidade.
+- **Decisão:** Implementar `calculateFixedIncomeTaxes` e `calculateMaturityStatus` como funções puras em [`src/lib/market/fixed-income-calc.ts`](../src/lib/market/fixed-income-calc.ts) com a tabela oficial de IOF regressivo (dias `1..29`), tabela regressiva de IR (`22,5%` até `15%`), suporte a títulos isentos (`is_tax_exempt`, pré-marcado automaticamente na UI para LCI/LCA/CRI/CRA) e alertas de vencimento (`<= 30 dias` / vencido).
+- **Consequências:** O saldo líquido estimado é apurado no servidor de forma determinística e instantânea, sem chamadas externas extras, com cobertura completa em `scripts/test-market-calc.ts`.
+
+---
+
+## ADR-11 — Número Mágico baseado no último provento unitário confirmado
+
+- **Contexto:** Calcular o efeito Bola de Neve usando a média dos últimos 12 meses distorce severamente carteiras recém-montadas ou ativos que pagaram apenas 1 ou 2 eventos no período (dividindo um pagamento pontual por 12 e inflando artificialmente a meta de cotas).
+- **Decisão:** Em [`src/lib/dividends/magic-number.ts`](../src/lib/dividends/magic-number.ts), `calculateMagicNumbers` utiliza o **último provento unitário confirmado** (`amount_per_unit > 0`, ordenado por `payment_date` e `created_at`), convertendo `USD` via `fxUsdBrl`, excluindo `cripto` e aplicando `Math.ceil(currentPriceBrl / lastDividendPerUnitBrl)` com arredondamento adequado para classes inteiras (B3) e fracionárias (`stock_us`/`etf_us`).
+- **Consequências:** Carteiras novas e ativos de pagamento recente exibem metas realistas desde o primeiro provento confirmado, com validação pura em `scripts/test-allocation-calc.ts`.

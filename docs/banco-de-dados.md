@@ -20,6 +20,7 @@ erDiagram
         timestamptz last_manual_sync
         text allocation_preset
         jsonb allocation_targets
+        numeric monthly_income_goal
         timestamptz created_at
         timestamptz updated_at
     }
@@ -62,6 +63,8 @@ erDiagram
         numeric invested_amount
         date applied_at
         date maturity_at
+        boolean is_tax_exempt
+        boolean is_emergency_fund
         fixed_income_status status
         numeric redeemed_amount
         date redeemed_at
@@ -172,7 +175,7 @@ Armazena séries históricas do Sistema Gerenciador de Séries Temporais (SGS) d
 Todas as tabelas por usuário referenciam `auth.users(id) ON DELETE CASCADE` via `user_id`.
 
 #### `user_settings`
-Uma linha por usuário para preferências de interface, controle de cooldown de sincronização e estratégia de alocação.
+Uma linha por usuário para preferências de interface, controle de cooldown de sincronização, estratégia de alocação e meta de renda passiva.
 - **Colunas:**
   - `user_id` (`uuid`, `PRIMARY KEY`, FK → `auth.users(id) ON DELETE CASCADE`)
   - `theme` (`public.theme_preference`, `NOT NULL`, default `'system'`)
@@ -180,9 +183,10 @@ Uma linha por usuário para preferências de interface, controle de cooldown de 
   - `last_manual_sync` (`timestamptz`, anulável)
   - `allocation_preset` (`text`, anulável, `CHECK (allocation_preset IS NULL OR allocation_preset IN ('all_weather', 'renda_br', 'crescimento_global', 'custom'))`)
   - `allocation_targets` (`jsonb`, anulável — mapa com os percentuais inteiros das 8 classes do portfólio somando `100`)
+  - `monthly_income_goal` (`numeric`, anulável, `CHECK (monthly_income_goal IS NULL OR monthly_income_goal > 0)` — meta mensal de renda passiva em `BRL`)
   - `created_at` (`timestamptz`, `NOT NULL`, default `now()`)
   - `updated_at` (`timestamptz`, `NOT NULL`, default `now()`)
-- **Migração idempotente incluída:** `supabase/schema.sql` executa `ALTER TABLE public.user_settings ADD COLUMN IF NOT EXISTS allocation_preset text, ADD COLUMN IF NOT EXISTS allocation_targets jsonb;` para atualizar bancos criados anteriormente.
+- **Migração idempotente incluída:** `supabase/schema.sql` executa `ALTER TABLE public.user_settings ADD COLUMN IF NOT EXISTS allocation_preset text, ADD COLUMN IF NOT EXISTS allocation_targets jsonb, ADD COLUMN IF NOT EXISTS monthly_income_goal numeric CHECK (monthly_income_goal IS NULL OR monthly_income_goal > 0);` para atualizar bancos criados anteriormente.
 
 #### `variable_assets`
 Cadastro consolidado dos ativos de Renda Variável do usuário. **Não possui coluna `notes`** (observações ficam por lançamento em `transactions.notes`).
@@ -231,12 +235,15 @@ Títulos de Renda Fixa em BRL. A tabela **não possui coluna física `type`**: o
   - `invested_amount` (`numeric`, `NOT NULL`, `CHECK (invested_amount > 0)`)
   - `applied_at` (`date`, `NOT NULL`)
   - `maturity_at` (`date`, anulável)
+  - `is_tax_exempt` (`boolean`, `NOT NULL`, default `false` — isenção de IOF e IR, pré-marcada automaticamente na UI para LCI/LCA/CRI/CRA)
+  - `is_emergency_fund` (`boolean`, `NOT NULL`, default `false` — separa o título como Reserva de Emergência, excluindo-o da base das metas/rebalanceamento)
   - `status` (`public.fixed_income_status`, `NOT NULL`, default `'active'`)
   - `redeemed_amount` (`numeric`, anulável, `CHECK (redeemed_amount IS NULL OR redeemed_amount >= 0)`)
   - `redeemed_at` (`date`, anulável)
   - `notes` (`text`, anulável)
   - `created_at` (`timestamptz`, `NOT NULL`, default `now()`)
   - `updated_at` (`timestamptz`, `NOT NULL`, default `now()`)
+- **Migração idempotente incluída:** `supabase/schema.sql` executa `ALTER TABLE public.fixed_income_assets ADD COLUMN IF NOT EXISTS is_tax_exempt boolean NOT NULL DEFAULT false, ADD COLUMN IF NOT EXISTS is_emergency_fund boolean NOT NULL DEFAULT false;`.
 - **Índices:** `fixed_income_assets_user_id_idx` em `(user_id)` e `fixed_income_assets_user_status_idx` em `(user_id, status)`.
 
 #### `dividends`

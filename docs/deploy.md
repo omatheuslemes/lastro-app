@@ -10,7 +10,7 @@ O Lastro foi projetado para rodar 100% em planos gratuitos da **Vercel** (Hobby)
 
 Antes ou logo após o primeiro deploy, acesse o painel do seu projeto no [Supabase](https://supabase.com):
 
-1. Confirme que o schema SQL consolidado ([`../supabase/schema.sql`](../supabase/schema.sql)), incluindo as colunas de metas em `user_settings` (`ALTER TABLE` idempotente), os 9 ENUMs, o trigger de preço médio, as políticas RLS e os privilégios `GRANT`, está aplicado. Em bancos antigos que apresentem erro `42501: permission denied`, rode também [`../supabase/migrations/20261211_fix_grants.sql`](../supabase/migrations/20261211_fix_grants.sql).
+1. Confirme que o schema SQL consolidado ([`../supabase/schema.sql`](../supabase/schema.sql)), incluindo as colunas de metas e renda mensal em `user_settings`, `is_tax_exempt` e `is_emergency_fund` em `fixed_income_assets`, os 9 ENUMs, o trigger de preço médio, as políticas RLS e os privilégios `GRANT`, está aplicado. Em bancos antigos que apresentem erro `42501: permission denied`, rode também [`../supabase/migrations/20261211_fix_grants.sql`](../supabase/migrations/20261211_fix_grants.sql).
 2. Copie as credenciais em **Project Settings > API**:
    - `NEXT_PUBLIC_SUPABASE_URL`
    - `NEXT_PUBLIC_SUPABASE_ANON_KEY`

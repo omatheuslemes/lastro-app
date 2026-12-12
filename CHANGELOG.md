@@ -6,6 +6,19 @@ O formato é baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.
 
 ---
 
+## [1.3.0] - 2026-12-11
+
+### Adicionado
+- **Reserva de Emergência separada das metas:** nova flag `is_emergency_fund` em `fixed_income_assets`, indicação discreta de `Reserva` no Patrimônio Total da Visão Geral (`/`) e exclusão automática da reserva na base de cálculo das metas (`strategyPatrimonyBrl` e `strategyClassTotals` em `allocation-targets.ts`).
+- **Renda Fixa Líquida (IOF + IR regressivo) & Vencimento:** motor tributário oficial (`calculateFixedIncomeTaxes` em `src/lib/market/fixed-income-calc.ts`) com IOF regressivo nos dias `1..29` (Decreto nº 6.306/2007) e IR regressivo (`22,5%` a `15%`), suporte a títulos isentos (`is_tax_exempt`, pré-marcado automaticamente na UI para LCI/LCA/CRI/CRA) e badges de vencimento próximo (`<= 30 dias`) ou vencido (`calculateMaturityStatus`).
+- **Meta de Renda Mensal (`IncomeGoalCard`):** coluna `monthly_income_goal` em `user_settings` e Server Action `saveMonthlyIncomeGoal` em `src/app/actions/dividends.ts`.
+- **Número Mágico / Bola de Neve (`MagicNumberCard`):** seletor segmentado **Ranking por Ativo | Número Mágico** em `/proventos` alimentado por `calculateMagicNumbers` (`src/lib/dividends/magic-number.ts`) usando o último provento unitário confirmado.
+
+### Alterado
+- **Suítes de verificação e documentação:** ampliação de `scripts/test-market-calc.ts` (tributação IOF/IR, isenção fiscal, vencimento e hook `registerHooks` nativo) e `scripts/test-allocation-calc.ts` (exclusão da Reserva de Emergência e Número Mágico), além da sincronização completa da documentação para a v1.3.
+
+---
+
 ## [1.2.0] - 2026-12-11
 
 ### Adicionado
