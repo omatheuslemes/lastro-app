@@ -2,7 +2,11 @@ import "server-only";
 
 import { calculateFixedIncomePosition } from "@/lib/market/fixed-income-calc";
 import { isMarketOpen, shouldRefreshQuote } from "@/lib/market/market-hours";
-import { classifyQuoteSymbol, FX_USDBRL_SYMBOL } from "@/lib/market/symbols";
+import {
+  classifyQuoteSymbol,
+  FX_USDBRL_SYMBOL,
+  normalizeAssetSymbol,
+} from "@/lib/market/symbols";
 import {
   type AllocationTargetsMap,
   parseStoredAllocationTargets,
@@ -10,6 +14,7 @@ import {
 } from "@/lib/portfolio/allocation-targets";
 import {
   ASSET_CLASS_META,
+  getTodayIsoSaoPaulo,
   inferFixedIncomeType,
   PORTFOLIO_CLASS_ORDER,
   type FixedIncomePosition,
@@ -25,7 +30,9 @@ import type {
   BcbSeriesCode,
   FixedIncomeAsset,
   MacroRatesCache,
+  PortfolioPlanItem,
   QuoteCacheRow,
+  StrategyMode,
   VariableAsset,
 } from "@/types/database";
 
@@ -568,6 +575,10 @@ export async function getPortfolioSnapshot(userId: string): Promise<PortfolioSna
 export interface UserAllocationSettings {
   preset: AllocationPresetId | null;
   targets: AllocationTargetsMap | null;
+  strategyMode: StrategyMode;
+  patrimonyGoalBrl: number | null;
+  monthlyContributionBrl: number | null;
+  cashCarryoverBrl: number;
 }
 
 export async function getUserAllocationSettings(
@@ -576,30 +587,270 @@ export async function getUserAllocationSettings(
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("user_settings")
-    .select("allocation_preset, allocation_targets")
+    .select(
+      "allocation_preset, allocation_targets, strategy_mode, patrimony_goal_brl, monthly_contribution_brl, cash_carryover_brl",
+    )
     .eq("user_id", userId)
     .limit(1);
 
   if (error || !data || data.length === 0) {
-    return { preset: null, targets: null };
+    return {
+      preset: null,
+      targets: null,
+      strategyMode: "classes",
+      patrimonyGoalBrl: null,
+      monthlyContributionBrl: null,
+      cashCarryoverBrl: 0,
+    };
   }
 
   const row = data[0];
+  const strategyMode: StrategyMode =
+    row.strategy_mode === "assets" ? "assets" : "classes";
+
+  const rawGoal = safeFinite(row.patrimony_goal_brl, 0);
+  const patrimonyGoalBrl = rawGoal > 0 ? rawGoal : null;
+
+  const rawContribution = safeFinite(row.monthly_contribution_brl, 0);
+  const monthlyContributionBrl = rawContribution > 0 ? rawContribution : null;
+
+  const rawCarryover = safeFinite(row.cash_carryover_brl, 0);
+  const cashCarryoverBrl = rawCarryover >= 0 ? rawCarryover : 0;
+
   const targets = parseStoredAllocationTargets(
     row.allocation_targets as Record<string, number> | null | undefined,
   );
-  if (!targets) {
-    return { preset: null, targets: null };
+
+  let preset: AllocationPresetId | null = null;
+  if (targets) {
+    const rawPreset = row.allocation_preset;
+    preset =
+      rawPreset === "all_weather" ||
+      rawPreset === "renda_br" ||
+      rawPreset === "crescimento_global" ||
+      rawPreset === "custom"
+        ? rawPreset
+        : resolveMatchingPresetId(targets);
   }
 
-  const rawPreset = row.allocation_preset;
-  const preset: AllocationPresetId =
-    rawPreset === "all_weather" ||
-    rawPreset === "renda_br" ||
-    rawPreset === "crescimento_global" ||
-    rawPreset === "custom"
-      ? rawPreset
-      : resolveMatchingPresetId(targets);
+  return {
+    preset,
+    targets,
+    strategyMode,
+    patrimonyGoalBrl,
+    monthlyContributionBrl,
+    cashCarryoverBrl,
+  };
+}
 
-  return { preset, targets };
+export interface PlanQuoteEntry {
+  priceBrl: number;
+  updatedAt: string | null;
+}
+
+export interface AssetPlanServerData {
+  items: PortfolioPlanItem[];
+  quotesByTicker: Record<string, PlanQuoteEntry>;
+  hasPlanItems: boolean;
+  missingQuoteCount: number;
+  lastPlanQuoteUpdateAt: string | null;
+}
+
+export async function getPortfolioPlanData(
+  userId: string,
+  usdBrlRate?: number | null,
+): Promise<AssetPlanServerData> {
+  const supabase = await createClient();
+  const { data: rawItems, error } = await supabase
+    .from("portfolio_plan_items")
+    .select(
+      "id, user_id, ticker, asset_class, macro_group, subsegment, target_weight, unlock_patrimony_brl, phase_number, vp_per_share, max_pvp, status, notes, created_at, updated_at",
+    )
+    .eq("user_id", userId)
+    .order("phase_number", { ascending: true })
+    .order("unlock_patrimony_brl", { ascending: true })
+    .order("ticker", { ascending: true });
+
+  if (error || !Array.isArray(rawItems) || rawItems.length === 0) {
+    return {
+      items: [],
+      quotesByTicker: {},
+      hasPlanItems: false,
+      missingQuoteCount: 0,
+      lastPlanQuoteUpdateAt: null,
+    };
+  }
+
+  const items: PortfolioPlanItem[] = (rawItems as PortfolioPlanItem[]).map((item) => ({
+    ...item,
+    ticker: item.ticker.trim().toUpperCase(),
+    target_weight: safeFinite(item.target_weight, 0),
+    unlock_patrimony_brl: Math.max(0, safeFinite(item.unlock_patrimony_brl, 0)),
+    phase_number: Math.max(1, Math.round(safeFinite(item.phase_number, 1))),
+    vp_per_share:
+      item.vp_per_share !== null && item.vp_per_share !== undefined
+        ? safeFinite(item.vp_per_share, 0) || null
+        : null,
+    max_pvp:
+      item.max_pvp !== null && item.max_pvp !== undefined
+        ? safeFinite(item.max_pvp, 0) || null
+        : null,
+  }));
+
+  const symbolByTicker = new Map<string, { quoteSymbol: string; currency: "BRL" | "USD" }>();
+  const symbolsToQuery = new Set<string>();
+  let needsFx = false;
+
+  for (const item of items) {
+    try {
+      const normalized = normalizeAssetSymbol(item.ticker, item.asset_class);
+      symbolByTicker.set(item.ticker, {
+        quoteSymbol: normalized.quoteSymbol,
+        currency: normalized.currency,
+      });
+      symbolsToQuery.add(normalized.quoteSymbol);
+      if (normalized.currency === "USD") {
+        needsFx = true;
+      }
+    } catch {
+      // Ignora ticker inválido sem interromper os demais itens do plano.
+    }
+  }
+
+  if (needsFx && (!usdBrlRate || usdBrlRate <= 0)) {
+    symbolsToQuery.add(FX_USDBRL_SYMBOL);
+  }
+
+  const symbolList = Array.from(symbolsToQuery);
+  const { data: quoteRows } =
+    symbolList.length > 0
+      ? await supabase
+          .from("quotes_cache")
+          .select("symbol, currency, price, updated_at")
+          .in("symbol", symbolList)
+      : { data: [] as Pick<QuoteCacheRow, "symbol" | "currency" | "price" | "updated_at">[] };
+
+  const quotesBySymbol = new Map<
+    string,
+    Pick<QuoteCacheRow, "symbol" | "currency" | "price" | "updated_at">
+  >();
+  for (const row of quoteRows ?? []) {
+    quotesBySymbol.set(row.symbol.trim().toUpperCase(), row);
+  }
+
+  const cachedFx = quotesBySymbol.get(FX_USDBRL_SYMBOL);
+  const effectiveFxRate =
+    usdBrlRate && Number.isFinite(usdBrlRate) && usdBrlRate > 0
+      ? usdBrlRate
+      : cachedFx && safeFinite(cachedFx.price, 0) > 0
+        ? safeFinite(cachedFx.price, 0)
+        : null;
+
+  const quotesByTicker: Record<string, PlanQuoteEntry> = {};
+  let missingQuoteCount = 0;
+  let lastPlanQuoteUpdateAt: string | null = null;
+  let lastPlanQuoteUpdateMs = -1;
+
+  for (const item of items) {
+    const info = symbolByTicker.get(item.ticker);
+    if (!info) {
+      missingQuoteCount += 1;
+      continue;
+    }
+
+    const row = quotesBySymbol.get(info.quoteSymbol);
+    const rawPrice = row ? safeFinite(row.price, 0) : 0;
+    if (!row || rawPrice <= 0) {
+      missingQuoteCount += 1;
+      continue;
+    }
+
+    const priceBrl =
+      row.currency === "USD" || info.currency === "USD"
+        ? effectiveFxRate
+          ? rawPrice * effectiveFxRate
+          : 0
+        : rawPrice;
+
+    if (priceBrl <= 0) {
+      missingQuoteCount += 1;
+      continue;
+    }
+
+    quotesByTicker[item.ticker] = {
+      priceBrl,
+      updatedAt: row.updated_at ?? null,
+    };
+
+    if (row.updated_at) {
+      const ms = Date.parse(row.updated_at);
+      if (!Number.isNaN(ms) && ms > lastPlanQuoteUpdateMs) {
+        lastPlanQuoteUpdateMs = ms;
+        lastPlanQuoteUpdateAt = row.updated_at;
+      }
+    }
+  }
+
+  return {
+    items,
+    quotesByTicker,
+    hasPlanItems: items.length > 0,
+    missingQuoteCount,
+    lastPlanQuoteUpdateAt,
+  };
+}
+
+export async function getCurrentMonthConfirmedDividendsBrl(
+  userId: string,
+  usdBrlRate?: number | null,
+): Promise<number> {
+  const supabase = await createClient();
+  const todayIso = getTodayIsoSaoPaulo();
+  const [yearStr, monthStr] = todayIso.split("-");
+  const year = Number(yearStr);
+  const month = Number(monthStr);
+
+  const monthStart = `${yearStr}-${monthStr}-01`;
+  const nextMonthYear = month === 12 ? year + 1 : year;
+  const nextMonthNum = month === 12 ? 1 : month + 1;
+  const nextMonthStart = `${nextMonthYear}-${String(nextMonthNum).padStart(2, "0")}-01`;
+
+  const { data, error } = await supabase
+    .from("dividends")
+    .select("total_net_amount, currency")
+    .eq("user_id", userId)
+    .eq("status", "confirmed")
+    .gte("payment_date", monthStart)
+    .lt("payment_date", nextMonthStart);
+
+  if (error || !Array.isArray(data) || data.length === 0) {
+    return 0;
+  }
+
+  const needsFx = data.some((d) => d.currency === "USD");
+  let effectiveFx =
+    usdBrlRate && Number.isFinite(usdBrlRate) && usdBrlRate > 0 ? usdBrlRate : null;
+
+  if (needsFx && !effectiveFx) {
+    const { data: fxRow } = await supabase
+      .from("quotes_cache")
+      .select("price")
+      .eq("symbol", FX_USDBRL_SYMBOL)
+      .maybeSingle();
+    const parsed = fxRow ? safeFinite(fxRow.price, 0) : 0;
+    if (parsed > 0) effectiveFx = parsed;
+  }
+
+  let total = 0;
+  for (const row of data) {
+    const amount = safeFinite(row.total_net_amount, 0);
+    if (amount <= 0) continue;
+    if (row.currency === "USD") {
+      total += effectiveFx ? amount * effectiveFx : 0;
+    } else {
+      total += amount;
+    }
+  }
+
+  return Math.round(total * 100) / 100;
 }

@@ -6,6 +6,8 @@ import {
   PortfolioView,
 } from "@/components/portfolio/portfolio-view";
 import {
+  getCurrentMonthConfirmedDividendsBrl,
+  getPortfolioPlanData,
   getPortfolioSnapshot,
   getUserAllocationSettings,
 } from "@/lib/portfolio/portfolio-service";
@@ -28,9 +30,17 @@ export default async function CarteiraPage({
   const user = await getAuthenticatedUser();
   if (!user) redirect("/login");
 
-  const [snapshot, allocationSettings, resolvedParams] = await Promise.all([
+  const [
+    snapshot,
+    allocationSettings,
+    assetPlanData,
+    monthConfirmedDividendsBrl,
+    resolvedParams,
+  ] = await Promise.all([
     getPortfolioSnapshot(user.id),
     getUserAllocationSettings(user.id),
+    getPortfolioPlanData(user.id),
+    getCurrentMonthConfirmedDividendsBrl(user.id),
     searchParams,
   ]);
 
@@ -50,13 +60,23 @@ export default async function CarteiraPage({
 
   return (
     <>
-      <PortfolioAutoRefresh enabled={snapshot.hasVariableAssets} />
+      <PortfolioAutoRefresh
+        enabled={snapshot.hasVariableAssets || assetPlanData.hasPlanItems}
+      />
       <PortfolioView
         snapshot={snapshot}
         initialFilter={initialFilter}
         initialTab={initialTab}
         initialAllocationPreset={allocationSettings.preset}
         initialAllocationTargets={allocationSettings.targets}
+        initialStrategyMode={allocationSettings.strategyMode}
+        assetPlanItems={assetPlanData.items}
+        planQuotesByTicker={assetPlanData.quotesByTicker}
+        patrimonyGoalBrl={allocationSettings.patrimonyGoalBrl}
+        monthlyContributionBrl={allocationSettings.monthlyContributionBrl}
+        cashCarryoverBrl={allocationSettings.cashCarryoverBrl}
+        monthConfirmedDividendsBrl={monthConfirmedDividendsBrl}
+        lastPlanQuoteUpdateAt={assetPlanData.lastPlanQuoteUpdateAt}
       />
     </>
   );

@@ -55,6 +55,7 @@ export interface VariableTransactionPreset {
   ticker?: string;
   name?: string | null;
   type?: TransactionType;
+  quantity?: number | null;
   unitPrice?: number | null;
   heldQuantity?: number | null;
   currency?: Currency;
@@ -111,10 +112,22 @@ function formatPriceForInput(price: number): string {
     : price.toPrecision(6).replace(".", ",");
 }
 
+function formatQuantityForInput(quantity: number): string {
+  if (!Number.isFinite(quantity) || quantity <= 0) return "";
+  return Number.isInteger(quantity)
+    ? String(quantity)
+    : String(quantity).replace(".", ",");
+}
+
 export function AddAssetDialog({
   open,
   onOpenChange,
   defaultTab = "rv",
+  initialTab,
+  initialAssetClass,
+  initialTicker,
+  initialQuantity,
+  initialUnitPrice,
   variablePreset = null,
   editingFixedIncome = null,
   onSuccess,
@@ -122,11 +135,32 @@ export function AddAssetDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   defaultTab?: "rv" | "rf";
+  initialTab?: "rv" | "rf";
+  initialAssetClass?: AssetClass;
+  initialTicker?: string;
+  initialQuantity?: number | null;
+  initialUnitPrice?: number | null;
   variablePreset?: VariableTransactionPreset | null;
   editingFixedIncome?: FixedIncomePosition | null;
   onSuccess?: () => void;
 }) {
-  const formKey = `${defaultTab}:${editingFixedIncome?.id ?? "new"}:${variablePreset?.assetClass ?? ""}:${variablePreset?.ticker ?? ""}:${variablePreset?.type ?? ""}`;
+  const effectiveTab = initialTab ?? defaultTab;
+  const effectivePreset: VariableTransactionPreset | null =
+    variablePreset ||
+    initialAssetClass !== undefined ||
+    initialTicker !== undefined ||
+    initialQuantity !== undefined ||
+    initialUnitPrice !== undefined
+      ? {
+          ...variablePreset,
+          assetClass: initialAssetClass ?? variablePreset?.assetClass,
+          ticker: initialTicker ?? variablePreset?.ticker,
+          quantity: initialQuantity ?? variablePreset?.quantity,
+          unitPrice: initialUnitPrice ?? variablePreset?.unitPrice,
+        }
+      : null;
+
+  const formKey = `${effectiveTab}:${editingFixedIncome?.id ?? "new"}:${effectivePreset?.assetClass ?? ""}:${effectivePreset?.ticker ?? ""}:${effectivePreset?.type ?? ""}:${effectivePreset?.quantity ?? ""}:${effectivePreset?.unitPrice ?? ""}`;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -134,8 +168,8 @@ export function AddAssetDialog({
         {open && (
           <AddAssetDialogBody
             key={formKey}
-            defaultTab={defaultTab}
-            variablePreset={variablePreset}
+            defaultTab={effectiveTab}
+            variablePreset={effectivePreset}
             editingFixedIncome={editingFixedIncome}
             onClose={() => onOpenChange(false)}
             onSuccess={onSuccess}
@@ -166,6 +200,7 @@ function AddAssetDialogBody({
   const initialToday = getTodayIsoSaoPaulo();
   const presetClass = variablePreset?.assetClass ?? "acao_br";
   const presetTicker = (variablePreset?.ticker ?? "").toUpperCase();
+  const presetQty = variablePreset?.quantity ?? null;
   const presetPrice = variablePreset?.unitPrice ?? null;
 
   const [activeTab, setActiveTab] = useState<"rv" | "rf">(
@@ -181,7 +216,9 @@ function AddAssetDialogBody({
   const [assetName, setAssetName] = useState<string | null>(
     variablePreset?.name ?? null,
   );
-  const [quantityRaw, setQuantityRaw] = useState("");
+  const [quantityRaw, setQuantityRaw] = useState(() =>
+    presetQty && presetQty > 0 ? formatQuantityForInput(presetQty) : "",
+  );
   const [unitPriceRaw, setUnitPriceRaw] = useState(() =>
     presetPrice && presetPrice > 0 ? formatPriceForInput(presetPrice) : "",
   );

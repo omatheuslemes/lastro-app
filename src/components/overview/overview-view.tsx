@@ -7,9 +7,12 @@ import {
   Plus,
 } from "lucide-react";
 import Link from "next/link";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
-import { AllocationCard } from "@/components/overview/allocation-card";
+import {
+  AllocationCard,
+  type QuickAddTickerPayload,
+} from "@/components/overview/allocation-card";
 import { TopPositionsCard } from "@/components/overview/top-positions-card";
 import {
   AddAssetDialog,
@@ -21,13 +24,24 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui-lastro/empty-state";
 import { Money, Percent } from "@/components/ui-lastro/money";
-import { formatBRL } from "@/lib/format";
+import { formatBRL, formatPercent } from "@/lib/format";
 import type { AllocationTargetsMap } from "@/lib/portfolio/allocation-targets";
+import {
+  buildOwnedByTickerFromSnapshot,
+  calculatePlanPatrimonyBrl,
+  evaluateAssetPlan,
+  FII_100K_DEFAULTS,
+} from "@/lib/portfolio/asset-plan";
+import type { PlanQuoteEntry } from "@/lib/portfolio/portfolio-service";
 import type {
   PortfolioClassKey,
   PortfolioSnapshot,
 } from "@/lib/portfolio/types";
-import type { AllocationPresetId } from "@/types/database";
+import type {
+  AllocationPresetId,
+  PortfolioPlanItem,
+  StrategyMode,
+} from "@/types/database";
 
 export function OverviewView({
   snapshot,
@@ -35,17 +49,64 @@ export function OverviewView({
   pendingDividendsCount,
   allocationTargets = null,
   allocationPreset = null,
+  strategyMode = "classes",
+  patrimonyGoalBrl = null,
+  assetPlanItems = [],
+  planQuotesByTicker = {},
+  lastPlanQuoteUpdateAt = null,
 }: {
   snapshot: PortfolioSnapshot;
   monthDividendsBrl: number;
   pendingDividendsCount: number;
   allocationTargets?: AllocationTargetsMap | null;
   allocationPreset?: AllocationPresetId | null;
+  strategyMode?: StrategyMode;
+  patrimonyGoalBrl?: number | null;
+  assetPlanItems?: PortfolioPlanItem[];
+  planQuotesByTicker?: Record<string, PlanQuoteEntry>;
+  lastPlanQuoteUpdateAt?: string | null;
 }) {
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [addDefaultTab, setAddDefaultTab] = useState<"rv" | "rf">("rv");
   const [addVariablePreset, setAddVariablePreset] =
     useState<VariableTransactionPreset | null>(null);
+
+  const assetPlanEvaluation = useMemo(() => {
+    if (strategyMode !== "assets" || assetPlanItems.length === 0) {
+      return null;
+    }
+    const ownedByTicker = buildOwnedByTickerFromSnapshot(snapshot);
+    const planPatrimonyBrl = calculatePlanPatrimonyBrl(
+      assetPlanItems,
+      ownedByTicker,
+    );
+    const effectiveGoal =
+      patrimonyGoalBrl && patrimonyGoalBrl > 0
+        ? patrimonyGoalBrl
+        : FII_100K_DEFAULTS.patrimonyGoalBrl;
+    return evaluateAssetPlan(
+      assetPlanItems,
+      ownedByTicker,
+      planQuotesByTicker,
+      planPatrimonyBrl,
+      effectiveGoal,
+    );
+  }, [
+    assetPlanItems,
+    patrimonyGoalBrl,
+    planQuotesByTicker,
+    snapshot,
+    strategyMode,
+  ]);
+
+  const effectiveLastQuoteUpdateAt = useMemo(() => {
+    if (!snapshot.lastQuoteUpdateAt) return lastPlanQuoteUpdateAt;
+    if (!lastPlanQuoteUpdateAt) return snapshot.lastQuoteUpdateAt;
+    return Date.parse(lastPlanQuoteUpdateAt) >
+      Date.parse(snapshot.lastQuoteUpdateAt)
+      ? lastPlanQuoteUpdateAt
+      : snapshot.lastQuoteUpdateAt;
+  }, [lastPlanQuoteUpdateAt, snapshot.lastQuoteUpdateAt]);
 
   function openDefaultAddDialog() {
     setAddDefaultTab("rv");
@@ -64,6 +125,22 @@ export function OverviewView({
     setIsAddOpen(true);
   }
 
+  function handleQuickAddTicker(payload: QuickAddTickerPayload) {
+    setAddDefaultTab("rv");
+    setAddVariablePreset({
+      assetClass: payload.assetClass,
+      ticker: payload.ticker,
+      type: "buy",
+      unitPrice: payload.unitPrice ?? null,
+    });
+    setIsAddOpen(true);
+  }
+
+  const hasActiveAssetPlan =
+    strategyMode === "assets" &&
+    assetPlanEvaluation !== null &&
+    assetPlanEvaluation.totalCount > 0;
+
   const isPortfolioEmpty =
     snapshot.totalPatrimonyBrl === 0 && snapshot.totalAssetsCount === 0;
 
@@ -76,9 +153,9 @@ export function OverviewView({
             Visão Geral
           </h1>
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground md:mt-1">
-            {snapshot.hasVariableAssets ? (
+            {snapshot.hasVariableAssets || assetPlanItems.length > 0 ? (
               <QuoteStatusInline
-                lastQuoteUpdateAt={snapshot.lastQuoteUpdateAt}
+                lastQuoteUpdateAt={effectiveLastQuoteUpdateAt}
                 isAnyMarketOpen={snapshot.isAnyMarketOpen}
               />
             ) : (
@@ -126,7 +203,7 @@ export function OverviewView({
         </div>
       )}
 
-      {isPortfolioEmpty ? (
+      {isPortfolioEmpty && !hasActiveAssetPlan ? (
         <Card>
           <EmptyState
             icon={LayoutDashboard}
@@ -161,6 +238,51 @@ export function OverviewView({
             <p className="text-3xl font-semibold tracking-tight md:text-4xl">
               <Money value={snapshot.totalPatrimonyBrl} />
             </p>
+
+            {hasActiveAssetPlan && assetPlanEvaluation && (
+              <div className="min-w-0 space-y-0.5 text-xs text-muted-foreground font-numeric">
+                {assetPlanEvaluation.goalProgress.goalBrl > 0 && (
+                  <p className="truncate">
+                    Meta{" "}
+                    <Money
+                      value={assetPlanEvaluation.goalProgress.goalBrl}
+                      className="font-medium text-foreground"
+                    />
+                    {" · "}
+                    <span className="font-medium text-foreground">
+                      {formatPercent(assetPlanEvaluation.goalProgress.progressPct, {
+                        digits: 1,
+                      })}
+                    </span>
+                    {" · Faltam "}
+                    <Money
+                      value={assetPlanEvaluation.goalProgress.missingBrl}
+                      className="font-medium text-foreground"
+                    />
+                  </p>
+                )}
+                <p className="truncate">
+                  Fase {assetPlanEvaluation.currentPhase} ·{" "}
+                  {assetPlanEvaluation.unlockedCount}/
+                  {assetPlanEvaluation.totalCount} FIIs liberados
+                  {assetPlanEvaluation.nextMilestone && (
+                    <>
+                      {" · Próx: "}
+                      <span className="font-mono font-medium text-foreground">
+                        {assetPlanEvaluation.nextMilestone.ticker}
+                      </span>
+                      {" em "}
+                      <Money
+                        value={
+                          assetPlanEvaluation.nextMilestone.unlockPatrimonyBrl
+                        }
+                        className="font-medium text-foreground"
+                      />
+                    </>
+                  )}
+                </p>
+              </div>
+            )}
 
             {snapshot.emergencyFundBrl > 0 && (
               <p className="truncate text-xs text-muted-foreground">
@@ -259,12 +381,17 @@ export function OverviewView({
                 snapshot={snapshot}
                 allocationTargets={allocationTargets}
                 allocationPreset={allocationPreset}
+                strategyMode={strategyMode}
+                assetPlanEvaluation={assetPlanEvaluation}
                 onQuickAddClass={handleQuickAddClass}
+                onQuickAddTicker={handleQuickAddTicker}
               />
             </div>
-            <div className="min-w-0">
-              <TopPositionsCard snapshot={snapshot} />
-            </div>
+            {snapshot.totalAssetsCount > 0 && (
+              <div className="min-w-0">
+                <TopPositionsCard snapshot={snapshot} />
+              </div>
+            )}
           </div>
         </>
       )}

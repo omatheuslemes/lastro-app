@@ -95,24 +95,32 @@ CREATE TABLE IF NOT EXISTS public.macro_rates_cache (
 -- 2. Configurações do usuário (1 linha por usuário)
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS public.user_settings (
-  user_id             uuid PRIMARY KEY REFERENCES auth.users (id) ON DELETE CASCADE,
-  theme               public.theme_preference NOT NULL DEFAULT 'system',
-  hide_balances       boolean NOT NULL DEFAULT false,
-  last_manual_sync    timestamptz,
-  allocation_preset   text CHECK (
+  user_id                  uuid PRIMARY KEY REFERENCES auth.users (id) ON DELETE CASCADE,
+  theme                    public.theme_preference NOT NULL DEFAULT 'system',
+  hide_balances            boolean NOT NULL DEFAULT false,
+  last_manual_sync         timestamptz,
+  allocation_preset        text CHECK (
     allocation_preset IS NULL
     OR allocation_preset IN ('all_weather', 'renda_br', 'crescimento_global', 'custom')
   ),
-  allocation_targets  jsonb,
-  monthly_income_goal numeric CHECK (monthly_income_goal IS NULL OR monthly_income_goal > 0),
-  created_at          timestamptz NOT NULL DEFAULT now(),
-  updated_at          timestamptz NOT NULL DEFAULT now()
+  allocation_targets       jsonb,
+  monthly_income_goal      numeric CHECK (monthly_income_goal IS NULL OR monthly_income_goal > 0),
+  strategy_mode            text NOT NULL DEFAULT 'classes' CHECK (strategy_mode IN ('classes', 'assets')),
+  patrimony_goal_brl       numeric CHECK (patrimony_goal_brl IS NULL OR patrimony_goal_brl > 0),
+  monthly_contribution_brl numeric CHECK (monthly_contribution_brl IS NULL OR monthly_contribution_brl > 0),
+  cash_carryover_brl       numeric NOT NULL DEFAULT 0 CHECK (cash_carryover_brl >= 0),
+  created_at               timestamptz NOT NULL DEFAULT now(),
+  updated_at               timestamptz NOT NULL DEFAULT now()
 );
 
 ALTER TABLE public.user_settings
   ADD COLUMN IF NOT EXISTS allocation_preset text,
   ADD COLUMN IF NOT EXISTS allocation_targets jsonb,
-  ADD COLUMN IF NOT EXISTS monthly_income_goal numeric CHECK (monthly_income_goal IS NULL OR monthly_income_goal > 0);
+  ADD COLUMN IF NOT EXISTS monthly_income_goal numeric CHECK (monthly_income_goal IS NULL OR monthly_income_goal > 0),
+  ADD COLUMN IF NOT EXISTS strategy_mode text NOT NULL DEFAULT 'classes' CHECK (strategy_mode IN ('classes', 'assets')),
+  ADD COLUMN IF NOT EXISTS patrimony_goal_brl numeric CHECK (patrimony_goal_brl IS NULL OR patrimony_goal_brl > 0),
+  ADD COLUMN IF NOT EXISTS monthly_contribution_brl numeric CHECK (monthly_contribution_brl IS NULL OR monthly_contribution_brl > 0),
+  ADD COLUMN IF NOT EXISTS cash_carryover_brl numeric NOT NULL DEFAULT 0 CHECK (cash_carryover_brl >= 0);
 
 -- -----------------------------------------------------------------------------
 -- 3. Renda variável
@@ -209,6 +217,33 @@ CREATE TABLE IF NOT EXISTS public.dividends (
 
 CREATE INDEX IF NOT EXISTS dividends_user_id_idx ON public.dividends (user_id);
 CREATE INDEX IF NOT EXISTS dividends_user_payment_idx ON public.dividends (user_id, payment_date DESC);
+
+-- -----------------------------------------------------------------------------
+-- 5b. Trilha por Ativo (Carteira-Alvo com Fases)
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.portfolio_plan_items (
+  id                    uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id               uuid NOT NULL REFERENCES auth.users (id) ON DELETE CASCADE,
+  ticker                text NOT NULL,
+  asset_class           public.asset_class NOT NULL DEFAULT 'fii',
+  macro_group           text NOT NULL DEFAULT 'outros' CHECK (macro_group IN ('papel', 'tijolo', 'outros')),
+  subsegment            text,
+  target_weight         numeric NOT NULL CHECK (target_weight >= 0 AND target_weight <= 100),
+  unlock_patrimony_brl  numeric NOT NULL DEFAULT 0 CHECK (unlock_patrimony_brl >= 0),
+  phase_number          integer NOT NULL DEFAULT 1 CHECK (phase_number >= 1),
+  vp_per_share          numeric CHECK (vp_per_share IS NULL OR vp_per_share > 0),
+  max_pvp               numeric CHECK (max_pvp IS NULL OR max_pvp > 0),
+  status                text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'frozen', 'alert')),
+  notes                 text,
+  created_at            timestamptz NOT NULL DEFAULT now(),
+  updated_at            timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT portfolio_plan_items_user_ticker_key UNIQUE (user_id, ticker)
+);
+
+CREATE INDEX IF NOT EXISTS portfolio_plan_items_user_id_idx
+  ON public.portfolio_plan_items (user_id);
+CREATE INDEX IF NOT EXISTS portfolio_plan_items_user_phase_idx
+  ON public.portfolio_plan_items (user_id, phase_number, unlock_patrimony_brl);
 
 -- -----------------------------------------------------------------------------
 -- 6. Recálculo cronológico de quantity / average_price / total_invested
@@ -314,6 +349,11 @@ CREATE TRIGGER macro_rates_cache_set_updated_at
   BEFORE UPDATE ON public.macro_rates_cache
   FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
 
+DROP TRIGGER IF EXISTS portfolio_plan_items_set_updated_at ON public.portfolio_plan_items;
+CREATE TRIGGER portfolio_plan_items_set_updated_at
+  BEFORE UPDATE ON public.portfolio_plan_items
+  FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
+
 -- -----------------------------------------------------------------------------
 -- 8. Criação automática de user_settings no cadastro
 -- -----------------------------------------------------------------------------
@@ -350,6 +390,7 @@ ALTER TABLE public.variable_assets     ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.transactions        ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.fixed_income_assets ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.dividends           ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.portfolio_plan_items ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS quotes_cache_select_authenticated ON public.quotes_cache;
 CREATE POLICY quotes_cache_select_authenticated ON public.quotes_cache
@@ -384,6 +425,11 @@ CREATE POLICY dividends_owner ON public.dividends
   FOR ALL TO authenticated
   USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
 
+DROP POLICY IF EXISTS portfolio_plan_items_owner ON public.portfolio_plan_items;
+CREATE POLICY portfolio_plan_items_owner ON public.portfolio_plan_items
+  FOR ALL TO authenticated
+  USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
+
 -- -----------------------------------------------------------------------------
 -- 10. Privilégios (GRANTs para PostgREST: authenticated + service_role)
 -- -----------------------------------------------------------------------------
@@ -398,7 +444,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
   public.variable_assets,
   public.transactions,
   public.fixed_income_assets,
-  public.dividends
+  public.dividends,
+  public.portfolio_plan_items
   TO authenticated;
 
 GRANT ALL ON
@@ -406,7 +453,8 @@ GRANT ALL ON
   public.variable_assets,
   public.transactions,
   public.fixed_income_assets,
-  public.dividends
+  public.dividends,
+  public.portfolio_plan_items
   TO service_role;
 
 ALTER DEFAULT PRIVILEGES IN SCHEMA public

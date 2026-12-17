@@ -7,12 +7,18 @@ import {
   Plus,
 } from "lucide-react";
 import { useMemo, useState } from "react";
+import { toast } from "sonner";
 
+import { updateStrategyPlanSettings } from "@/app/actions/asset-plan";
 import {
   AddAssetDialog,
   type VariableTransactionPreset,
 } from "@/components/portfolio/add-asset-dialog";
 import { AllocationPlanView } from "@/components/portfolio/allocation-plan-view";
+import {
+  AssetPlanView,
+  type LaunchDay10OrderPayload,
+} from "@/components/portfolio/asset-plan-view";
 import { AssetDetailDialog } from "@/components/portfolio/asset-detail-dialog";
 import { FixedIncomeActionsDialog } from "@/components/portfolio/fixed-income-actions-dialog";
 import { QuoteStatusInline } from "@/components/portfolio/quote-status-inline";
@@ -23,6 +29,7 @@ import { EmptyState } from "@/components/ui-lastro/empty-state";
 import { Money, Percent } from "@/components/ui-lastro/money";
 import { formatBRL, formatPercent, formatQuantity } from "@/lib/format";
 import type { AllocationTargetsMap } from "@/lib/portfolio/allocation-targets";
+import type { PlanQuoteEntry } from "@/lib/portfolio/portfolio-service";
 import type {
   FixedIncomePosition,
   PortfolioClassKey,
@@ -31,7 +38,12 @@ import type {
 } from "@/lib/portfolio/types";
 import { formatFixedIncomeRate } from "@/lib/portfolio/types";
 import { cn } from "@/lib/utils";
-import type { AllocationPresetId, TransactionType } from "@/types/database";
+import type {
+  AllocationPresetId,
+  PortfolioPlanItem,
+  StrategyMode,
+  TransactionType,
+} from "@/types/database";
 
 export type PortfolioSectionTab = "posicoes" | "metas";
 
@@ -41,14 +53,32 @@ export function PortfolioView({
   initialTab = "posicoes",
   initialAllocationPreset = null,
   initialAllocationTargets = null,
+  initialStrategyMode = "classes",
+  assetPlanItems = [],
+  planQuotesByTicker = {},
+  patrimonyGoalBrl = null,
+  monthlyContributionBrl = null,
+  cashCarryoverBrl = 0,
+  monthConfirmedDividendsBrl = 0,
+  lastPlanQuoteUpdateAt = null,
 }: {
   snapshot: PortfolioSnapshot;
   initialFilter?: "all" | PortfolioClassKey;
   initialTab?: PortfolioSectionTab;
   initialAllocationPreset?: AllocationPresetId | null;
   initialAllocationTargets?: AllocationTargetsMap | null;
+  initialStrategyMode?: StrategyMode;
+  assetPlanItems?: PortfolioPlanItem[];
+  planQuotesByTicker?: Record<string, PlanQuoteEntry>;
+  patrimonyGoalBrl?: number | null;
+  monthlyContributionBrl?: number | null;
+  cashCarryoverBrl?: number;
+  monthConfirmedDividendsBrl?: number;
+  lastPlanQuoteUpdateAt?: string | null;
 }) {
   const [activeTab, setActiveTab] = useState<PortfolioSectionTab>(initialTab);
+  const [strategyMode, setStrategyMode] =
+    useState<StrategyMode>(initialStrategyMode);
   const [selectedFilter, setSelectedFilter] = useState<"all" | PortfolioClassKey>(
     initialFilter,
   );
@@ -128,6 +158,44 @@ export function PortfolioView({
     setIsAddOpen(true);
   }
 
+  function handleLaunchOrder(order: LaunchDay10OrderPayload) {
+    setDetailAssetId(null);
+    setSelectedFixedId(null);
+    setEditingFixedIncome(null);
+    setAddDefaultTab("rv");
+    setVariablePreset({
+      assetClass: order.assetClass,
+      ticker: order.ticker,
+      type: "buy",
+      quantity: order.quantity,
+      unitPrice: order.unitPrice,
+      currency: "BRL",
+    });
+    setIsAddOpen(true);
+  }
+
+  async function handleStrategyModeChange(nextMode: StrategyMode) {
+    if (nextMode === strategyMode) return;
+    setStrategyMode(nextMode);
+    try {
+      const res = await updateStrategyPlanSettings({ strategyMode: nextMode });
+      if (!res.ok) {
+        toast.error(res.error ?? "Não foi possível alterar o modo.");
+      }
+    } catch {
+      toast.error("Erro de conexão ao salvar modo da estratégia.");
+    }
+  }
+
+  const effectiveLastQuoteUpdateAt = useMemo(() => {
+    if (!snapshot.lastQuoteUpdateAt) return lastPlanQuoteUpdateAt;
+    if (!lastPlanQuoteUpdateAt) return snapshot.lastQuoteUpdateAt;
+    return Date.parse(lastPlanQuoteUpdateAt) >
+      Date.parse(snapshot.lastQuoteUpdateAt)
+      ? lastPlanQuoteUpdateAt
+      : snapshot.lastQuoteUpdateAt;
+  }, [lastPlanQuoteUpdateAt, snapshot.lastQuoteUpdateAt]);
+
   function handleSectionChange(nextTab: PortfolioSectionTab) {
     setActiveTab(nextTab);
     if (typeof window !== "undefined") {
@@ -175,9 +243,9 @@ export function PortfolioView({
             Carteira
           </h1>
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground md:mt-1">
-            {snapshot.hasVariableAssets ? (
+            {snapshot.hasVariableAssets || assetPlanItems.length > 0 ? (
               <QuoteStatusInline
-                lastQuoteUpdateAt={snapshot.lastQuoteUpdateAt}
+                lastQuoteUpdateAt={effectiveLastQuoteUpdateAt}
                 isAnyMarketOpen={snapshot.isAnyMarketOpen}
               />
             ) : (
@@ -246,12 +314,62 @@ export function PortfolioView({
       </div>
 
       {activeTab === "metas" ? (
-        <AllocationPlanView
-          snapshot={snapshot}
-          initialPreset={initialAllocationPreset}
-          initialTargets={initialAllocationTargets}
-          onLaunchClass={handleLaunchForClass}
-        />
+        <div className="w-full min-w-0 max-w-full space-y-4">
+          {/* Seletor limpo de modo da estratégia: Por Classe | Por Ativo (Trilha) */}
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <div
+              role="tablist"
+              aria-label="Modo da estratégia"
+              className="grid w-full min-w-0 grid-cols-2 rounded-lg border bg-muted p-0.5 sm:inline-grid sm:w-auto sm:min-w-[300px]"
+            >
+              {(
+                [
+                  { key: "classes", label: "Por Classe" },
+                  { key: "assets", label: "Por Ativo (Trilha)" },
+                ] as const
+              ).map((modeOption) => {
+                const isSelected = strategyMode === modeOption.key;
+                return (
+                  <button
+                    key={modeOption.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={isSelected}
+                    onClick={() => void handleStrategyModeChange(modeOption.key)}
+                    className={cn(
+                      "h-8 min-w-0 truncate rounded-md px-3 text-xs font-medium transition-colors sm:text-sm",
+                      isSelected
+                        ? "border border-border bg-card text-foreground"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    {modeOption.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {strategyMode === "assets" ? (
+            <AssetPlanView
+              snapshot={snapshot}
+              items={assetPlanItems}
+              quotesByTicker={planQuotesByTicker}
+              patrimonyGoalBrl={patrimonyGoalBrl}
+              monthlyContributionBrl={monthlyContributionBrl}
+              cashCarryoverBrl={cashCarryoverBrl}
+              monthConfirmedDividendsBrl={monthConfirmedDividendsBrl}
+              onLaunchOrder={handleLaunchOrder}
+            />
+          ) : (
+            <AllocationPlanView
+              snapshot={snapshot}
+              initialPreset={initialAllocationPreset}
+              initialTargets={initialAllocationTargets}
+              onLaunchClass={handleLaunchForClass}
+            />
+          )}
+        </div>
       ) : snapshot.totalAssetsCount === 0 ? (
         <Card>
           <EmptyState

@@ -3,6 +3,7 @@
 import { ArrowRight, ChevronRight, Plus } from "lucide-react";
 import Link from "next/link";
 
+import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { Money, Percent } from "@/components/ui-lastro/money";
 import { formatPercent } from "@/lib/format";
@@ -13,12 +14,23 @@ import {
   getAllocationPresetLabel,
   resolveMatchingPresetId,
 } from "@/lib/portfolio/allocation-targets";
+import type { AssetPlanEvaluation } from "@/lib/portfolio/asset-plan";
 import type {
   PortfolioClassKey,
   PortfolioSnapshot,
 } from "@/lib/portfolio/types";
 import { cn } from "@/lib/utils";
-import type { AllocationPresetId } from "@/types/database";
+import type {
+  AllocationPresetId,
+  AssetClass,
+  StrategyMode,
+} from "@/types/database";
+
+export interface QuickAddTickerPayload {
+  ticker: string;
+  assetClass: AssetClass;
+  unitPrice: number | null;
+}
 
 const ppFormatter = new Intl.NumberFormat("pt-BR", {
   minimumFractionDigits: 1,
@@ -65,13 +77,193 @@ export function AllocationCard({
   snapshot,
   allocationTargets = null,
   allocationPreset = null,
+  strategyMode = "classes",
+  assetPlanEvaluation = null,
   onQuickAddClass,
+  onQuickAddTicker,
 }: {
   snapshot: PortfolioSnapshot;
   allocationTargets?: AllocationTargetsMap | null;
   allocationPreset?: AllocationPresetId | null;
+  strategyMode?: StrategyMode;
+  assetPlanEvaluation?: AssetPlanEvaluation | null;
   onQuickAddClass?: (assetClass: PortfolioClassKey) => void;
+  onQuickAddTicker?: (payload: QuickAddTickerPayload) => void;
 }) {
+  if (
+    strategyMode === "assets" &&
+    assetPlanEvaluation !== null &&
+    assetPlanEvaluation.totalCount > 0
+  ) {
+    const unlockedItems = assetPlanEvaluation.items.filter(
+      (item) => item.unlocked,
+    );
+
+    return (
+      <Card className="w-full min-w-0 max-w-full gap-4 overflow-hidden p-4 md:p-5">
+        {/* Cabeçalho */}
+        <div className="flex min-w-0 items-center justify-between gap-2">
+          <h2 className="min-w-0 truncate text-sm font-semibold tracking-tight font-numeric">
+            Trilha FIIs · Fase {assetPlanEvaluation.currentPhase}
+          </h2>
+
+          <Link
+            href="/carteira?aba=metas"
+            prefetch={true}
+            className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-foreground transition-colors hover:text-emerald-600 dark:hover:text-emerald-400"
+          >
+            Piloto do Dia 10
+            <ArrowRight className="size-3.5 shrink-0" />
+          </Link>
+        </div>
+
+        {/* Resumo Macro (2 células numéricas lado a lado, sem barra) */}
+        <div className="grid w-full min-w-0 grid-cols-2 gap-2">
+          <div className="min-w-0 rounded-lg border bg-muted/20 px-3 py-2">
+            <p className="truncate text-[11px] text-muted-foreground">Papel</p>
+            <p className="truncate text-xs font-semibold text-foreground font-numeric sm:text-sm">
+              {formatPercent(assetPlanEvaluation.macroSummary.papel.currentPct, {
+                digits: 1,
+              })}{" "}
+              <span className="font-normal text-muted-foreground">
+                / {assetPlanEvaluation.macroSummary.papel.targetPct}%
+              </span>
+            </p>
+          </div>
+          <div className="min-w-0 rounded-lg border bg-muted/20 px-3 py-2">
+            <p className="truncate text-[11px] text-muted-foreground">Tijolo</p>
+            <p className="truncate text-xs font-semibold text-foreground font-numeric sm:text-sm">
+              {formatPercent(assetPlanEvaluation.macroSummary.tijolo.currentPct, {
+                digits: 1,
+              })}{" "}
+              <span className="font-normal text-muted-foreground">
+                / {assetPlanEvaluation.macroSummary.tijolo.targetPct}%
+              </span>
+            </p>
+          </div>
+        </div>
+
+        {/* Lista dos FIIs liberados na Fase Atual (mesmo com 0 cotas no Mês 1) */}
+        <div className="w-full min-w-0 max-w-full divide-y overflow-hidden rounded-lg border">
+          {unlockedItems.map((item) => {
+            const hasQty = item.currentQty > 0;
+            const pvpLabel =
+              item.currentPvp !== null
+                ? `P/VP ${item.currentPvp.toFixed(2).replace(".", ",")}`
+                : "P/VP —";
+
+            const rowBody = (
+              <>
+                <div className="min-w-0 flex-1">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span className="font-mono text-xs font-semibold text-foreground sm:text-sm">
+                      {item.ticker}
+                    </span>
+                    {item.status === "frozen" && (
+                      <Badge
+                        variant="outline"
+                        className="h-4 shrink-0 px-1.5 text-[10px] text-muted-foreground"
+                      >
+                        Congelado
+                      </Badge>
+                    )}
+                    {item.isOverPvpCap && item.status !== "frozen" && (
+                      <Badge
+                        variant="outline"
+                        className="h-4 shrink-0 border-amber-500/40 bg-amber-500/10 px-1.5 text-[10px] text-amber-700 dark:text-amber-400"
+                      >
+                        Teto
+                      </Badge>
+                    )}
+                  </div>
+                  <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                    {item.subsegment ?? "FII"} ·{" "}
+                    {hasQty ? <Money value={item.currentValueBrl} /> : "0 cotas"}
+                  </p>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-2 text-right">
+                  <div className="min-w-0">
+                    <p className="text-xs font-medium text-foreground font-numeric">
+                      {formatPercent(item.currentPct, { digits: 1 })} /{" "}
+                      {formatPercent(item.effectiveTargetPct, { digits: 0 })}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-muted-foreground font-numeric">
+                      {pvpLabel}
+                    </p>
+                  </div>
+
+                  {hasQty ? (
+                    <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
+                  ) : (
+                    <Plus className="size-3.5 shrink-0 text-muted-foreground" />
+                  )}
+                </div>
+              </>
+            );
+
+            if (hasQty) {
+              return (
+                <Link
+                  key={item.id}
+                  href={`/carteira?classe=${item.asset_class}`}
+                  prefetch={true}
+                  className="flex w-full min-w-0 items-center justify-between gap-2.5 px-3 py-2.5 text-left transition-colors hover:bg-muted/40"
+                >
+                  {rowBody}
+                </Link>
+              );
+            }
+
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() =>
+                  onQuickAddTicker?.({
+                    ticker: item.ticker,
+                    assetClass: item.asset_class,
+                    unitPrice: item.livePriceBrl,
+                  })
+                }
+                className="flex w-full min-w-0 items-center justify-between gap-2.5 px-3 py-2.5 text-left transition-colors hover:bg-muted/40"
+              >
+                {rowBody}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Rodapé discreto */}
+        <div className="min-w-0 border-t pt-3 text-xs text-muted-foreground font-numeric">
+          {assetPlanEvaluation.nextMilestone ? (
+            <p className="truncate">
+              Próxima liberação:{" "}
+              <span className="font-mono font-semibold text-foreground">
+                {assetPlanEvaluation.nextMilestone.ticker}
+              </span>{" "}
+              aos{" "}
+              <Money
+                value={assetPlanEvaluation.nextMilestone.unlockPatrimonyBrl}
+                className="font-medium text-foreground"
+              />{" "}
+              (faltam{" "}
+              <Money
+                value={assetPlanEvaluation.nextMilestone.missingToUnlockBrl}
+                className="font-medium text-foreground"
+              />
+              )
+            </p>
+          ) : (
+            <p className="truncate">
+              Todos os {assetPlanEvaluation.totalCount} ativos da trilha estão liberados.
+            </p>
+          )}
+        </div>
+      </Card>
+    );
+  }
+
   if (allocationTargets !== null) {
     const gap = calculateStrategyGap(snapshot, allocationTargets);
     const resolvedPreset =

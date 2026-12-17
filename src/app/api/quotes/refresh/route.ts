@@ -1,8 +1,9 @@
 import { NextResponse, type NextRequest } from "next/server";
 
 import { refreshQuotes } from "@/lib/market/quote-service";
-import { FX_USDBRL_SYMBOL } from "@/lib/market/symbols";
+import { FX_USDBRL_SYMBOL, normalizeAssetSymbol } from "@/lib/market/symbols";
 import { createClient } from "@/lib/supabase/server";
+import type { AssetClass } from "@/types/database";
 
 export const runtime = "nodejs";
 
@@ -106,13 +107,19 @@ export async function POST(request: NextRequest) {
     if (explicitSymbols !== null) {
       targetSymbols = explicitSymbols;
     } else {
-      const { data: userAssets, error: assetsError } = await supabase
-        .from("variable_assets")
-        .select("quote_symbol, currency, quantity")
-        .eq("user_id", user.id)
-        .gt("quantity", 0);
+      const [assetsRes, planItemsRes] = await Promise.all([
+        supabase
+          .from("variable_assets")
+          .select("quote_symbol, currency, quantity")
+          .eq("user_id", user.id)
+          .gt("quantity", 0),
+        supabase
+          .from("portfolio_plan_items")
+          .select("ticker, asset_class")
+          .eq("user_id", user.id),
+      ]);
 
-      if (assetsError) {
+      if (assetsRes.error) {
         return NextResponse.json(
           { error: "Não foi possível carregar os ativos da carteira." },
           { status: 500 },
@@ -122,12 +129,28 @@ export async function POST(request: NextRequest) {
       const symbolSet = new Set<string>();
       let hasUsdAsset = false;
 
-      for (const asset of userAssets ?? []) {
+      for (const asset of assetsRes.data ?? []) {
         if (asset.quote_symbol) {
           symbolSet.add(asset.quote_symbol.trim().toUpperCase());
         }
         if (asset.currency === "USD") {
           hasUsdAsset = true;
+        }
+      }
+
+      for (const planItem of planItemsRes.data ?? []) {
+        if (!planItem.ticker || !planItem.asset_class) continue;
+        try {
+          const normalized = normalizeAssetSymbol(
+            planItem.ticker,
+            planItem.asset_class as AssetClass,
+          );
+          symbolSet.add(normalized.quoteSymbol);
+          if (normalized.currency === "USD") {
+            hasUsdAsset = true;
+          }
+        } catch {
+          // Ignora ticker malformado no plano para não bloquear os demais.
         }
       }
 

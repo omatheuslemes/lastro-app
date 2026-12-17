@@ -13,6 +13,12 @@
 
 export type ThemePreference = "system" | "light" | "dark";
 
+export type StrategyMode = "classes" | "assets";
+
+export type PlanMacroGroup = "papel" | "tijolo" | "outros";
+
+export type PlanItemStatus = "active" | "frozen" | "alert";
+
 export type AllocationPresetId =
   | "all_weather"
   | "renda_br"
@@ -101,6 +107,29 @@ export interface UserSettings {
   allocation_preset: AllocationPresetId | null;
   allocation_targets: Record<string, number> | null;
   monthly_income_goal: number | null;
+  strategy_mode: StrategyMode;
+  patrimony_goal_brl: number | null;
+  monthly_contribution_brl: number | null;
+  cash_carryover_brl: number;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Item da carteira-alvo por ativo (Trilha com fases e travas de P/VP). */
+export interface PortfolioPlanItem {
+  id: string;
+  user_id: string;
+  ticker: string;
+  asset_class: AssetClass;
+  macro_group: PlanMacroGroup;
+  subsegment: string | null;
+  target_weight: number;
+  unlock_patrimony_brl: number;
+  phase_number: number;
+  vp_per_share: number | null;
+  max_pvp: number | null;
+  status: PlanItemStatus;
+  notes: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -221,7 +250,14 @@ export interface Database {
     Tables: {
       quotes_cache: TableDef<QuotesCache>;
       macro_rates_cache: TableDef<MacroRatesCache>;
-      user_settings: TableDef<UserSettings, "theme" | "hide_balances">;
+      user_settings: TableDef<
+        UserSettings,
+        "theme" | "hide_balances" | "strategy_mode" | "cash_carryover_brl"
+      >;
+      portfolio_plan_items: TableDef<
+        PortfolioPlanItem,
+        "asset_class" | "macro_group" | "unlock_patrimony_brl" | "phase_number" | "status"
+      >;
       variable_assets: TableDef<
         VariableAsset,
         "currency" | "quantity" | "average_price" | "total_invested"

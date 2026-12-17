@@ -58,6 +58,7 @@ export async function saveAllocationPlan(
       .upsert(
         {
           user_id: user.id,
+          strategy_mode: "classes",
           allocation_preset: input.preset,
           allocation_targets: validation.targets,
         },
