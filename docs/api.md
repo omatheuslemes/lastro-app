@@ -70,7 +70,7 @@ Atualiza em lote as cotações da carteira do usuário (ou de uma lista explíci
 
 | Campo | Tipo | Regra | Padrão |
 | :--- | :--- | :--- | :--- |
-| `symbols` | `string[]` | Até **100** símbolos no padrão `/^[A-Za-z0-9.=_-]{1,24}$/` | Símbolos ativos (`quantity > 0`) do usuário + `USDBRL=X` se houver ativo `USD` |
+| `symbols` | `string[]` | Até **100** símbolos no padrão `/^[A-Za-z0-9.=_-]{1,24}$/` | Símbolos ativos (`quantity > 0`) de `variable_assets` + tickers cadastrados em `portfolio_plan_items` (mesmo antes da 1ª compra) + `USDBRL=X` se houver ativo `USD` |
 | `force` | `boolean` | Se `true`, ignora cache e aplica cooldown de **60 segundos** | `false` |
 
 ### Cooldown (`force: true`)
@@ -240,4 +240,5 @@ Mutações disparadas diretamente por formulários e diálogos da interface util
 | `src/app/actions/auth.ts` | `signIn`, `signUp`, `signOut`, `saveThemePreference`, `saveHideBalancesPreference` |
 | `src/app/actions/portfolio.ts` | `recordVariableTransaction`, `deleteVariableTransaction`, `getAssetTransactions`, `createFixedIncomeAsset`, `updateFixedIncomeAsset`, `redeemFixedIncomeAsset`, `deleteFixedIncomeAsset` *(as actions de Renda Fixa aceitam `isTaxExempt` / `is_tax_exempt` e `isEmergencyFund` / `is_emergency_fund`)* |
 | `src/app/actions/dividends.ts` | `createManualDividend`, `confirmPendingDividend`, `dismissPendingDividend`, `deleteDividend`, `saveMonthlyIncomeGoal` *(valida meta `> 0` ou `null`, grava `monthly_income_goal` em `user_settings` via upsert e revalida `/proventos`)* |
-| `src/app/actions/allocation.ts` | `saveAllocationPlan` *(valida as 8 classes com inteiros somando 100%, salva `allocation_preset` e `allocation_targets` em `user_settings` e revalida `/carteira` e `/`)* |
+| `src/app/actions/allocation.ts` | `saveAllocationPlan` *(valida as 8 classes com inteiros somando 100%, define `strategy_mode = "classes"`, salva `allocation_preset` e `allocation_targets` em `user_settings` e revalida `/carteira` e `/`)* |
+| `src/app/actions/asset-plan.ts` | `loadFii100kPreset` *(carrega os 11 FIIs de `FII_100K_PRESET` em `portfolio_plan_items` e ativa `strategy_mode = "assets"` com meta `R$ 100.000` e aporte padrão `R$ 1.250`)*, `updateStrategyPlanSettings` *(atualiza `strategy_mode`, `patrimony_goal_brl`, `monthly_contribution_brl` e `cash_carryover_brl`)*, `upsertPlanItem` *(cria ou atualiza item da trilha por `id` ou `(user_id, ticker)`)*, `deletePlanItem` e `togglePlanItemStatus` *(`active`, `frozen`, `alert`)* |

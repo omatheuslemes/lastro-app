@@ -13,12 +13,14 @@ Aplicação web e PWA *mobile-first* com estética **Swiss Fintech 100% numéric
 
 ## Funcionalidades principais
 
-- **Visão Geral estratégica (`/`):** Patrimônio Total (com variação do dia, ganho acumulado e indicação discreta de `Reserva` quando houver títulos marcados como Reserva de Emergência), **2 KPIs compactos** (*Total Investido* e *Proventos no Mês*), card unificado da **Estratégia Ativa** (`AllocationCard` exibindo todas as classes da estratégia — inclusive as zeradas — com o cálculo de quanto falta em `R$` em *Para equilibrar sem vender* e atalho em 1 toque para lançar diretamente em classes zeradas) e **Maiores Posições** (`TopPositionsCard`).
+- **Visão Geral estratégica (`/`):** Patrimônio Total (com variação do dia, ganho acumulado e indicação discreta de `Reserva` quando houver títulos marcados como Reserva de Emergência), **faixa de Meta Patrimonial no Hero** (`Meta · % · Faltam R$`) e fase atual / próximo gatilho de desbloqueio quando a **Trilha por Ativo** está ativa, **2 KPIs compactos** (*Total Investido* e *Proventos no Mês*), card unificado da **Estratégia Ativa** (`AllocationCard` exibindo todas as classes no modo **Por Classe** — com *Para equilibrar sem vender* — ou o resumo macro **Papel vs. Tijolo** e a lista dos ativos liberados na fase no modo **Por Ativo**, inclusive com `0 cotas` abrindo o cadastro pré-preenchido) e **Maiores Posições** (`TopPositionsCard`).
 - **Carteira (`/carteira`) em duas abas:**
   - **Posições:**
     - **Renda Variável (7 classes):** Ações BR (`acao_br`), FIIs (`fii`), ETFs BR (`etf_br`), BDRs (`bdr`), Stocks EUA (`stock_us`), ETFs EUA (`etf_us`) e Cripto (`cripto`), com normalização automática de ticker e recálculo cronológico de quantidade, preço médio e `total_invested` via trigger no PostgreSQL.
     - **Renda Fixa Líquida & Vencimento (8 tipos inferidos / 4 indexadores):** CDB, LCI, LCA, Tesouro Selic, Tesouro IPCA+, Tesouro Prefixado, Debênture e Outro, indexados a `% do CDI`, `% da Selic`, `IPCA + %` ou `Prefixado` (base 252 dias úteis), com cálculo oficial de **IOF regressivo** (dias `1..29`, Decreto nº 6.306/2007) + **IR regressivo** (`22,5%` a `15%`), suporte a títulos **Isentos de IR** (`is_tax_exempt`, com pré-marcação automática na UI para LCI/LCA/CRI/CRA), flag **Reserva de Emergência** (`is_emergency_fund`), badges de vencimento próximo (`<= 30 dias`) ou vencido e suporte a resgate/histórico.
-  - **Metas & Aporte (`?aba=metas`):** 3 presets de referência educacional (*Blindada (All Weather)*, *Renda Passiva BR* e *Crescimento Global*), editor personalizado de percentuais (soma exata de 100%) e **Calculadora de Rebalanceamento somente por compra** (nunca sugere vendas e **exclui automaticamente a Reserva de Emergência** da base das metas).
+  - **Metas & Aporte (`?aba=metas`):** seletor **`Por Classe`** | **`Por Ativo (Trilha)`** convivendo sem criar uma 5ª aba:
+    - **Por Classe:** 3 presets de referência educacional (*Blindada (All Weather)*, *Renda Passiva BR* e *Crescimento Global*), editor personalizado de percentuais (soma exata de 100%) e **Calculadora de Rebalanceamento somente por compra** (nunca sugere vendas e **exclui automaticamente a Reserva de Emergência** da base das metas).
+    - **Trilha por Ativo & Piloto do Dia 10 (`?aba=metas`):** carga em 1 clique do preset educacional **Trilha FIIs R$ 100k** (11 FIIs, 40% Papel / 60% Tijolo, 4 Fases progressivas), **Piloto do Dia 10** com a **Regra das 4 Travas** em cotas inteiras (`Aporte + Dividendos + Sobra anterior`), regra do troco (`> R$ 20`), atalho `+ Lançar` pré-preenchido, persistência de sobra de caixa (`cash_carryover_brl`), congelamento em 1 toque e links diretos para Investidor10 e Fundos.NET.
 - **Cadastro sem fricção (`TickerCombobox`):** catálogo local instantâneo (`0ms`, **228 ativos** BR/EUA/Cripto em `src/lib/market/ticker-catalog.ts`) combinado com busca ao vivo debounced em `GET /api/quotes/search` (Yahoo Finance `search` + cache de 1h da Binance Vision).
 - **Proventos (`/proventos`):** **4 KPIs** no topo (*Recebido no Mês*, *Recebido no Ano*, *Média Mensal (12m)* e **Yield on Cost (12m)** calculado sobre Renda Variável ativa excluindo cripto), **Meta de Renda Mensal** (`IncomeGoalCard`, salva em `user_settings.monthly_income_goal`), seletor segmentado **Ranking por Ativo** (`12 meses`, `Este ano`, `Tudo`) | **Número Mágico (Bola de Neve)** (`MagicNumberCard` / `magic-number.ts`), **Resumo Mensal** 100% tabular (`6` ou `12` meses em `DividendsMonthlyTable`), detecção automática dos últimos 90 dias (`/api/dividends/sync`) com fila de confirmação/descarte e lançamento manual.
 - **Cotações server-side com cache inteligente:** TTL de **15 minutos** durante pregão aberto, respeito automático às janelas de negociação (B3, EUA, FX e Cripto 24/7) e fallback entre provedores gratuitos (`yahoo-finance2`, `data-api.binance.vision`, CoinGecko e AwesomeAPI).
@@ -130,15 +132,16 @@ lastro-app/
 │       └── icon.svg
 ├── scripts/
 │   ├── test-allocation-calc.ts # Testes de metas, Reserva excluída, rebalanceamento, gap, ranking e magic-number
+│   ├── test-asset-plan.ts      # Testes da Trilha por Ativo (fases, P/VP, travas e Piloto do Dia 10 em cotas inteiras)
 │   └── test-market-calc.ts     # Testes de símbolos, janelas de pregão, RF líquida (IOF/IR) e vencimento
 ├── supabase/
 │   ├── migrations/
 │   │   └── 20261211_fix_grants.sql # Migração idempotente de GRANTs e políticas RLS
-│   └── schema.sql            # Schema oficial: 9 ENUMs, tabelas, triggers, RLS e GRANTs
+│   └── schema.sql            # Schema oficial: 9 ENUMs, 8 tabelas, triggers, RLS e GRANTs
 ├── src/
 │   ├── app/
 │   │   ├── (app)/            # Rotas autenticadas (/, /carteira, /proventos, /configuracoes) + skeletons loading.tsx
-│   │   ├── actions/          # Server Actions: auth.ts, portfolio.ts, dividends.ts, allocation.ts
+│   │   ├── actions/          # Server Actions: auth.ts, portfolio.ts, dividends.ts, allocation.ts, asset-plan.ts
 │   │   ├── api/              # Route Handlers (/api/quotes/{lookup,refresh,search}, /api/macro/sync, /api/dividends/sync, /api/export/csv)
 │   │   ├── login/            # Página pública de login e cadastro
 │   │   └── manifest.ts       # Manifesto Web App (PWA)
@@ -146,7 +149,7 @@ lastro-app/
 │   │   ├── dividends/        # Fila de confirmação, income-goal-card.tsx, magic-number-card.tsx, dividends-monthly-table.tsx, dividends-ranking-card.tsx e diálogos
 │   │   ├── layout/           # AppShell, Sidebar, BottomNav (Floating Glass Pill Dock) e navigation-feedback.tsx
 │   │   ├── overview/         # OverviewView, AllocationCard (Estratégia Ativa) e TopPositionsCard
-│   │   ├── portfolio/        # PortfolioView, allocation-plan-view.tsx, ticker-combobox.tsx e diálogos
+│   │   ├── portfolio/        # PortfolioView, allocation-plan-view.tsx, asset-plan-view.tsx, ticker-combobox.tsx e diálogos
 │   │   ├── providers/        # Contextos de tema e privacidade sincronizados
 │   │   ├── settings/         # Configurações e exportação CSV
 │   │   ├── ui/               # Primitivos shadcn/ui
@@ -155,10 +158,10 @@ lastro-app/
 │   │   ├── dividends/        # Regras de proventos, ranking/YoC 12m (dividend-ranking.ts), magic-number.ts e sync automático
 │   │   ├── export/           # Gerador CSV pt-BR com proteção contra Formula Injection
 │   │   ├── market/           # Normalização, catálogo local (228 ativos), janelas de pregão, cálculo RF e provedores
-│   │   ├── portfolio/        # Snapshot consolidado, metas de alocação (allocation-targets.ts) e tipos
+│   │   ├── portfolio/        # Snapshot consolidado, metas de alocação (allocation-targets.ts), Trilha por Ativo (asset-plan.ts) e tipos
 │   │   └── supabase/         # Clients server (com getAuthenticatedUser via React.cache), browser, middleware e admin
 │   ├── types/
-│   │   └── database.ts       # Tipagem estrita das 7 tabelas e enums do PostgreSQL
+│   │   └── database.ts       # Tipagem estrita das 8 tabelas e enums do PostgreSQL
 │   └── proxy.ts              # Middleware/Proxy do Next.js 16 para renovação de sessão
 ├── .env.example              # Modelo seguro de variáveis de ambiente
 ├── next.config.ts            # Configuração Next.js (serverExternalPackages: yahoo-finance2)

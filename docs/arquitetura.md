@@ -16,7 +16,7 @@ flowchart TD
 
     AppRoutes -->|"Montagem silenciosa (force=false)"| AutoRefresh["PortfolioAutoRefresh -> POST /api/quotes/refresh"]
     AppRoutes -->|"Busca hibrida de tickers"| Combobox["TickerCombobox -> GET /api/quotes/search"]
-    AppRoutes -->|"Mutacoes de UI"| Actions["Server Actions (auth.ts, portfolio.ts, dividends.ts, allocation.ts)"]
+    AppRoutes -->|"Mutacoes de UI"| Actions["Server Actions (auth.ts, portfolio.ts, dividends.ts, allocation.ts, asset-plan.ts)"]
     AppRoutes -->|"Sincronizacoes e Exportacao"| ApiRoutes["Route Handlers (runtime: nodejs)"]
 
     Actions --> SupabaseUser["Supabase Client (anon + cookie JWT / RLS)"]
@@ -34,7 +34,7 @@ flowchart TD
 
     QuoteSvc -->|"service_role (createAdminClient)"| QuotesCache[("quotes_cache")]
     MacroSvc -->|"service_role (createAdminClient)"| MacroCache[("macro_rates_cache")]
-    SupabaseUser --> UserTables[("Tabelas RLS: user_settings, variable_assets, transactions, fixed_income_assets, dividends")]
+    SupabaseUser --> UserTables[("Tabelas RLS: user_settings, portfolio_plan_items, variable_assets, transactions, fixed_income_assets, dividends")]
 
     QuoteSvc -->|"B3 / EUA / FX"| Yahoo["yahoo-finance2 (lote + fallback individual)"]
     QuoteSvc -->|"Fallback FX USD/BRL"| Awesome["AwesomeAPI"]
@@ -55,12 +55,13 @@ flowchart TD
 - Como segunda camada (*defesa em profundidade*), o layout autenticado `src/app/(app)/layout.tsx` e todas as páginas utilizam `getAuthenticatedUser()` (`React.cache`), enquanto Server Actions e Route Handlers validam novamente `supabase.auth.getUser()`.
 
 ### 2. Server Components, Server Actions e Route Handlers
-- **Server Components (`src/app/(app)/**`):** renderizam o estado inicial diretamente no servidor via `getPortfolioSnapshot(user.id)`, `getUserAllocationSettings(user.id)` e `getDividendsOverview(user.id)`, sem expor lógica de cálculo ou chaves secretas ao cliente.
+- **Server Components (`src/app/(app)/**`):** renderizam o estado inicial diretamente no servidor via `getPortfolioSnapshot(user.id)`, `getPortfolioPlanData(user.id)`, `getUserAllocationSettings(user.id)` e `getDividendsOverview(user.id)`, sem expor lógica de cálculo ou chaves secretas ao cliente.
 - **Server Actions (`src/app/actions/`):** concentram mutações de usuário:
   - `auth.ts`: `signIn`, `signUp`, `signOut`, preferências de tema e privacidade (`saveThemePreference`, `saveHideBalancesPreference`);
   - `portfolio.ts`: lançamento/exclusão de transações de Renda Variável e CRUD/resgate de Renda Fixa;
   - `dividends.ts`: criação manual, confirmação, descarte, exclusão de proventos e persistência da meta de renda mensal (`saveMonthlyIncomeGoal`);
-  - `allocation.ts`: persistência das metas de alocação (`saveAllocationPlan`).
+  - `allocation.ts`: persistência das metas de alocação por classe (`saveAllocationPlan`, definindo `strategy_mode = "classes"`);
+  - `asset-plan.ts`: carga do preset oficial (`loadFii100kPreset`), configurações da trilha (`updateStrategyPlanSettings`) e CRUD/status de `portfolio_plan_items` (`upsertPlanItem`, `deletePlanItem`, `togglePlanItemStatus`).
 - **Route Handlers (`src/app/api/**/route.ts`):** os **6 endpoints** utilizam `export const runtime = "nodejs"` por conta de `yahoo-finance2` (também declarado em `serverExternalPackages` no `next.config.ts`). Atendem consulta unitária (`/api/quotes/lookup`), busca híbrida (`/api/quotes/search`), refresh em lote (`/api/quotes/refresh`), sync do BCB (`/api/macro/sync`), sync de proventos (`/api/dividends/sync`) e download CSV (`/api/export/csv`).
 
 ---
@@ -68,7 +69,7 @@ flowchart TD
 ## Otimizações de Performance e Experiência de Navegação
 
 - **Deduplicação de autenticação via `React.cache` (`src/lib/supabase/server.ts`):** `getAuthenticatedUser()` envolve `supabase.auth.getUser()` com `cache(...)` do React, eliminando round-trips duplicados ao Supabase Auth dentro do mesmo ciclo de renderização RSC entre `(app)/layout.tsx` e a página ativa.
-- **SSR 100% não bloqueante:** `getPortfolioSnapshot()` (`src/lib/portfolio/portfolio-service.ts`) nunca executa chamadas HTTP externas (`Yahoo`, `Binance`, `AwesomeAPI`, `BCB`) durante a renderização SSR de `/` e `/carteira`. O HTML inicial é entregue imediatamente usando apenas os dados persistidos em `quotes_cache` e `macro_rates_cache`, enquanto `<PortfolioAutoRefresh />` dispara `POST /api/quotes/refresh` (`force: false`) em segundo plano após a montagem.
+- **SSR 100% não bloqueante:** `getPortfolioSnapshot()` e `getPortfolioPlanData()` (`src/lib/portfolio/portfolio-service.ts`) nunca executam chamadas HTTP externas (`Yahoo`, `Binance`, `AwesomeAPI`, `BCB`) durante a renderização SSR de `/` e `/carteira`. O HTML inicial é entregue imediatamente usando apenas os dados persistidos em `quotes_cache` e `macro_rates_cache`, enquanto `<PortfolioAutoRefresh />` dispara `POST /api/quotes/refresh` (`force: false`) em segundo plano após a montagem — inclusive para tickers cadastrados em `portfolio_plan_items` que ainda possuam `0 cotas` em `variable_assets`.
 - **Consulta condicional a `macro_rates_cache`:** quando o usuário não possui títulos ativos de Renda Fixa (`fixedAssets.length === 0`), `getPortfolioSnapshot()` ignora completamente a leitura de `macro_rates_cache`. Quando há Renda Fixa ativa, `resolveRequiredMacroSeries()` seleciona apenas os códigos SGS exigidos pelos indexadores presentes (`cdi`/`prefixado` → `12`; `selic` → `11`, `12`, `432`; `ipca` → `12`, `433`) e `resolveMacroStartDate()` filtra a partir do mês de aplicação mais antigo.
 - **Skeletons nativos (`loading.tsx`) em todas as rotas:** todas as 4 rotas autenticadas (`src/app/(app)/loading.tsx`, `carteira/loading.tsx`, `proventos/loading.tsx` e `configuracoes/loading.tsx`) possuem boundaries dedicados de Suspense com skeletons alinhados ao layout real.
 - **Feedback instantâneo de navegação (`useLinkStatus`):** `NavigationFeedbackProvider` e `useNavLinkPending` (`src/components/layout/navigation-feedback.tsx`) combinam estado otimista imediato (`0ms`) no clique com `useLinkStatus()` nativo do Next.js 16, exibindo uma barra superior esmeralda de `2px` (`#10B981`) e spinner discreto no item correspondente tanto na `Sidebar` quanto no **Floating Glass Pill Dock** (`BottomNav`) mobile.
@@ -154,3 +155,14 @@ Todas as requisições externas de cotação/macro possuem timeout de **8 segund
 - A função pura `calculateMagicNumbers(activeVariableAssets, confirmedDividends, fxUsdBrl)` calcula o efeito **Bola de Neve** usando o **último provento unitário confirmado** (`amount_per_unit > 0`, desempate por `payment_date` e `created_at`).
 - **Elegibilidade e moeda:** considera apenas posições ativas de Renda Variável (`quantity > 0`), exclui `cripto` e converte proventos em `USD` para `BRL` via `fxUsdBrl`.
 - **Fórmula:** `magicNumber = Math.max(1, Math.ceil(currentPriceBrl / lastDividendPerUnitBrl))`, `missingQty` inteiro na B3 e com 2 casas decimais em `stock_us` / `etf_us`, além de `progressPct`, `estimatedCostBrl`, `selfBuyingUnits` e `achieved`.
+
+---
+
+## Motor da Trilha por Ativo e Piloto do Dia 10 (`src/lib/portfolio/asset-plan.ts`)
+
+- **Avaliação da Trilha (`evaluateAssetPlan`):** função pura sem I/O que ordena os itens de `portfolio_plan_items` por `(phase_number, unlock_patrimony_brl, ticker)`, verifica o desbloqueio de cada ativo contra o patrimônio do plano (`calculatePlanPatrimonyBrl`), recalcula os pesos efetivos da fase atual preservando a proporção macro (**Papel vs. Tijolo**) do plano completo, calcula `currentPvp = livePriceBrl / vp_per_share` e `isOverPvpCap`, e apura `nextMilestone` e `goalProgress`.
+- **Piloto do Dia 10 (`calculateDay10Orders`):** calcula ordens de compra **exclusivamente em cotas inteiras** sobre o saldo disponível (`Aporte + Dividendos + Sobra anterior`), aplicando a **Regra das 4 Travas**:
+  1. **Trava 1 (Saúde):** ignora itens com `status === "frozen"` ou sem cotação válida (`missingQuoteTickers`).
+  2. **Trava 2 (Fase & Atraso):** considera apenas itens desbloqueados e prioriza ativos recém-desbloqueados com `0 cotas` (quando já existe patrimônio), seguidos pelo maior déficit em `R$` e menor `P/VP`.
+  3. **Trava 3 (Teto de P/VP):** bloqueia novas compras quando `currentPvp > max_pvp`, listando-os em `skippedByPvp`.
+  4. **Trava 4 (Concentração & Troco):** limita a sugestão a até `maxAssetsPerMonth` (padrão `3`) ativos por mês e aplica a **Regra do Troco** (`minLeftoverToTopUp = 20`): enquanto a sobra for `> R$ 20`, adiciona `+1` cota inteira do ativo elegível mais acessível com déficit/menor `P/VP`.

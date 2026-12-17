@@ -60,7 +60,7 @@ SUPABASE_SERVICE_ROLE_KEY=sua-chave-service-role-secreta
 ### 3. Configurar o Banco de Dados e Auth no Supabase
 
 1. **Schema SQL, Triggers, RLS e Privilégios:**
-   Aplique o script oficial [`../supabase/schema.sql`](../supabase/schema.sql) no SQL Editor do seu projeto Supabase (cole o conteúdo e clique em **Run**; é idempotente e pode ser reexecutado). Ele cria os 9 tipos `ENUM`, as tabelas (`quotes_cache`, `macro_rates_cache`, `user_settings` incluindo metas de alocação e `monthly_income_goal`, `variable_assets`, `transactions`, `fixed_income_assets` incluindo `is_tax_exempt` e `is_emergency_fund`, `dividends`), a função/trigger de preço médio, o trigger `on_auth_user_created`, as políticas RLS e os privilégios `GRANT`/`REVOKE`.
+   Aplique o script oficial [`../supabase/schema.sql`](../supabase/schema.sql) no SQL Editor do seu projeto Supabase (cole o conteúdo e clique em **Run**; é idempotente e pode ser reexecutado). Ele cria os 9 tipos `ENUM`, as 8 tabelas (`quotes_cache`, `macro_rates_cache`, `user_settings` incluindo metas de alocação, `monthly_income_goal` e configurações da Trilha por Ativo, `portfolio_plan_items`, `variable_assets`, `transactions`, `fixed_income_assets` incluindo `is_tax_exempt` e `is_emergency_fund`, `dividends`), a função/trigger de preço médio, o trigger `on_auth_user_created`, as políticas RLS e os privilégios `GRANT`/`REVOKE`.
    *(Se o projeto já existia antes da versão consolidada do schema, você também pode aplicar [`../supabase/migrations/20261211_fix_grants.sql`](../supabase/migrations/20261211_fix_grants.sql) para corrigir eventuais erros de permissão.)*
    Consulte a especificação de tabelas e regras em [Banco de Dados e RLS](./banco-de-dados.md).
 
@@ -95,12 +95,14 @@ Abra [http://localhost:3000](http://localhost:3000). Sem sessão ativa, você se
 
 ### Scripts Auxiliares em `scripts/`
 
-Ambos os scripts rodam diretamente no **Node.js 22+** (possuem hook interno `registerHooks` para resolver `@/` e extensões `.ts`):
+Todos os scripts rodam diretamente no **Node.js 22+** (possuem hook interno `registerHooks` para resolver `@/` e extensões `.ts`):
 
 ```bash
 node scripts/test-market-calc.ts
 node scripts/test-allocation-calc.ts
+node scripts/test-asset-plan.ts
 ```
 
 - `node scripts/test-market-calc.ts` — suíte de asserções (`node:assert/strict`) para normalização de símbolos, janelas de pregão (`shouldRefreshQuote`), cálculo de Renda Fixa (`calculateFixedIncome`), tributação IOF/IR regressiva (`calculateFixedIncomeTaxes`), isenção fiscal e status de vencimento (`calculateMaturityStatus`).
 - `node scripts/test-allocation-calc.ts` — suíte de asserções (`node:assert/strict`) validando metas de alocação, `calculateRebalancePlan` (com fechamento exato ao centavo e exclusão da Reserva de Emergência), `calculateStrategyGap`, `computeDividendsAnalytics` (YoC 12m e ranking por ativo) e `calculateMagicNumbers`.
+- `node scripts/test-asset-plan.ts` — suíte de asserções (`node:assert/strict`) validando integridade do preset `FII_100K_PRESET`, avaliação de fases e pesos efetivos (`evaluateAssetPlan`), **Piloto do Dia 10** (`calculateDay10Orders`) em cotas inteiras, travas de congelamento (`frozen`) e teto de P/VP (`max_pvp`), regra do troco e edge cases.

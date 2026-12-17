@@ -49,3 +49,13 @@ Em `src/lib/dividends/magic-number.ts` (`calculateMagicNumbers`), o cálculo con
 - Usa o **último provento unitário confirmado** (convertido para BRL via `fxUsdBrl` quando em `USD`), evitando distorções em carteiras novas ou ativos recentes.
 - Calcula `magicNumber = Math.max(1, Math.ceil(preço atual em BRL / último provento unitário em BRL))`, indicando quantas cotas/ações tornam a posição capaz de se "autocomprar" a cada pagamento.
 - Para ativos B3, `missingQty` é arredondado para cima em cotas inteiras; para `stock_us` e `etf_us`, aceita frações com 2 casas decimais.
+
+### 14. Como funciona o Piloto do Dia 10 (Regra das 4 Travas)?
+Na aba **Metas & Aporte** (`/carteira?aba=metas`) com o modo **Por Ativo (Trilha)** ativo, o `calculateDay10Orders` (`src/lib/portfolio/asset-plan.ts`) calcula ordens de compra **exclusivamente em cotas inteiras** sobre `Aporte + Dividendos + Sobra anterior`, aplicando 4 travas:
+1. **Saúde:** ignora ativos congelados (`status = 'frozen'`) ou sem cotação válida.
+2. **Fase & Atraso:** considera apenas ativos desbloqueados pelo patrimônio atual e prioriza recém-desbloqueados com `0 cotas`, seguidos pelo maior déficit em `R$` e menor `P/VP`.
+3. **Teto de P/VP:** bloqueia compras quando `P/VP atual > max_pvp`.
+4. **Concentração & Troco:** concentra em até `3` ativos por mês e aplica a **Regra do Troco**: enquanto a sobra de caixa for `> R$ 20`, adiciona `+1` cota inteira do ativo elegível mais acessível com déficit/menor `P/VP`; o restante fica registrado em `cash_carryover_brl` para o próximo aporte.
+
+### 15. Por que o VP por cota (`vp_per_share`) é atualizado manualmente a cada trimestre?
+APIs gratuitas como o Yahoo Finance frequentemente retornam `bookValue` ausente ou desatualizado para FIIs brasileiros, e portais terceiros bloqueiam *scraping* em ambiente Serverless. Manter `vp_per_share` salvo em `portfolio_plan_items` (com links diretos para Investidor10 e Fundos.NET na interface) garante que `P/VP = Cotação ao vivo ÷ VP salvo` seja instantâneo, preciso e imune a bloqueios externos.

@@ -91,3 +91,19 @@ Este documento registra as principais decisões técnicas tomadas no **Lastro**,
 - **Contexto:** Calcular o efeito Bola de Neve usando a média dos últimos 12 meses distorce severamente carteiras recém-montadas ou ativos que pagaram apenas 1 ou 2 eventos no período (dividindo um pagamento pontual por 12 e inflando artificialmente a meta de cotas).
 - **Decisão:** Em [`src/lib/dividends/magic-number.ts`](../src/lib/dividends/magic-number.ts), `calculateMagicNumbers` utiliza o **último provento unitário confirmado** (`amount_per_unit > 0`, ordenado por `payment_date` e `created_at`), convertendo `USD` via `fxUsdBrl`, excluindo `cripto` e aplicando `Math.ceil(currentPriceBrl / lastDividendPerUnitBrl)` com arredondamento adequado para classes inteiras (B3) e fracionárias (`stock_us`/`etf_us`).
 - **Consequências:** Carteiras novas e ativos de pagamento recente exibem metas realistas desde o primeiro provento confirmado, com validação pura em `scripts/test-allocation-calc.ts`.
+
+---
+
+## ADR-12 — Valor Patrimonial por cota (`vp_per_share`) editável pelo usuário para cálculo de P/VP
+
+- **Contexto:** Consultar `bookValue` em APIs gratuitas como o Yahoo Finance resulta frequentemente em valores ausentes ou desatualizados para FIIs brasileiros, enquanto fazer *scraping* de portais terceiros em funções Serverless na Vercel é frágil e sujeito a bloqueios.
+- **Decisão:** Armazenar `vp_per_share` diretamente em `portfolio_plan_items` (com valores de referência no preset `FII_100K_PRESET` e edição trimestral pelo usuário na UI, com links diretos para Investidor10 e Fundos.NET). O Lastro calcula `P/VP = Cotação ao vivo ÷ VP salvo` dentro de `evaluateAssetPlan`.
+- **Consequências:** O cálculo de P/VP e a trava de teto (`max_pvp`) funcionam de forma determinística, instantânea e sem risco de quebra por bloqueio externo.
+
+---
+
+## ADR-13 — Convivência entre Estratégia por Classe e Trilha por Ativo (sem 5ª aba)
+
+- **Contexto:** O Floating Glass Pill Dock no mobile foi projetado para 4 rotas principais (`/`, `/carteira`, `/proventos`, `/configuracoes`). Adicionar uma 5ª aba dedicada para a Trilha por Ativo degradaria a ergonomia em telas estreitas (`375px`) e fragmentaria o planejamento de aportes.
+- **Decisão:** Manter os dois modos convivendo dentro de `/carteira?aba=metas` por meio do seletor **`Por Classe`** | **`Por Ativo (Trilha)`**, controlados por `user_settings.strategy_mode` (`'classes' | 'assets'`), refletindo automaticamente no `AllocationCard` e no Hero da Visão Geral (`/`).
+- **Consequências:** As 4 abas do dock mobile são preservadas e o usuário pode operar aportes em cotas inteiras por fases sem perder ou sobrescrever suas metas macro por classe.

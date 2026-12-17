@@ -21,6 +21,28 @@ erDiagram
         text allocation_preset
         jsonb allocation_targets
         numeric monthly_income_goal
+        text strategy_mode
+        numeric patrimony_goal_brl
+        numeric monthly_contribution_brl
+        numeric cash_carryover_brl
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    portfolio_plan_items {
+        uuid id PK
+        uuid user_id
+        text ticker
+        asset_class asset_class
+        text macro_group
+        text subsegment
+        numeric target_weight
+        numeric unlock_patrimony_brl
+        integer phase_number
+        numeric vp_per_share
+        numeric max_pvp
+        text status
+        text notes
         timestamptz created_at
         timestamptz updated_at
     }
@@ -135,6 +157,9 @@ O schema cria **9 tipos `ENUM` nativos** no PostgreSQL (de forma idempotente) al
 | `public.dividend_status` / `DividendStatusDb` | `"pending_confirmation" \| "confirmed" \| "dismissed"` | Fluxo de confirmação em `dividends.status` |
 | `public.dividend_source` / `DividendSourceDb` | `"auto" \| "manual"` | Origem do provento em `dividends.source` |
 | `AllocationPresetId` *(TS + `CHECK`)* | `"all_weather" \| "renda_br" \| "crescimento_global" \| "custom"` | Validado via `CHECK` em `user_settings.allocation_preset` |
+| `StrategyMode` *(TS + `CHECK`)* | `"classes" \| "assets"` | Modo de estratégia em `user_settings.strategy_mode` |
+| `PlanMacroGroup` *(TS + `CHECK`)* | `"papel" \| "tijolo" \| "outros"` | Grupo macro em `portfolio_plan_items.macro_group` |
+| `PlanItemStatus` *(TS + `CHECK`)* | `"active" \| "frozen" \| "alert"` | Situação do ativo na trilha em `portfolio_plan_items.status` |
 | `QuoteProvider` *(TS)* | `"yahoo" \| "binance" \| "coingecko" \| "awesomeapi"` | Gravado em `quotes_cache.provider` (`text`) |
 | `FixedIncomeType` *(TS apenas)* | `"cdb" \| "lci" \| "lca" \| "tesouro_selic" \| "tesouro_ipca" \| "tesouro_prefixado" \| "debenture" \| "outro"` | **Não existe coluna física `type` no banco** — inferido na leitura por `inferFixedIncomeType(name, indexer)` |
 | `BcbSeriesCode` *(TS)* | `12` (CDI diário % a.d.), `11` (Selic diária % a.d.), `433` (IPCA mensal % a.m.), `432` (Meta Selic % a.a.) | `macro_rates_cache.series_code` (`integer`) |
@@ -184,9 +209,36 @@ Uma linha por usuário para preferências de interface, controle de cooldown de 
   - `allocation_preset` (`text`, anulável, `CHECK (allocation_preset IS NULL OR allocation_preset IN ('all_weather', 'renda_br', 'crescimento_global', 'custom'))`)
   - `allocation_targets` (`jsonb`, anulável — mapa com os percentuais inteiros das 8 classes do portfólio somando `100`)
   - `monthly_income_goal` (`numeric`, anulável, `CHECK (monthly_income_goal IS NULL OR monthly_income_goal > 0)` — meta mensal de renda passiva em `BRL`)
+  - `strategy_mode` (`text`, `NOT NULL`, default `'classes'`, `CHECK (strategy_mode IN ('classes', 'assets'))` — alterna entre alocação **Por Classe** e **Trilha por Ativo**)
+  - `patrimony_goal_brl` (`numeric`, anulável, `CHECK (patrimony_goal_brl IS NULL OR patrimony_goal_brl > 0)` — meta patrimonial da Trilha em `BRL`)
+  - `monthly_contribution_brl` (`numeric`, anulável, `CHECK (monthly_contribution_brl IS NULL OR monthly_contribution_brl > 0)` — aporte mensal padrão do Piloto do Dia 10 em `BRL`)
+  - `cash_carryover_brl` (`numeric`, `NOT NULL`, default `0`, `CHECK (cash_carryover_brl >= 0)` — sobra de caixa acumulada entre aportes em `BRL`)
   - `created_at` (`timestamptz`, `NOT NULL`, default `now()`)
   - `updated_at` (`timestamptz`, `NOT NULL`, default `now()`)
-- **Migração idempotente incluída:** `supabase/schema.sql` executa `ALTER TABLE public.user_settings ADD COLUMN IF NOT EXISTS allocation_preset text, ADD COLUMN IF NOT EXISTS allocation_targets jsonb, ADD COLUMN IF NOT EXISTS monthly_income_goal numeric CHECK (monthly_income_goal IS NULL OR monthly_income_goal > 0);` para atualizar bancos criados anteriormente.
+- **Migração idempotente incluída:** `supabase/schema.sql` executa `ALTER TABLE public.user_settings ADD COLUMN IF NOT EXISTS ...` para adicionar `allocation_preset`, `allocation_targets`, `monthly_income_goal`, `strategy_mode`, `patrimony_goal_brl`, `monthly_contribution_brl` e `cash_carryover_brl` em bancos criados anteriormente.
+
+#### `portfolio_plan_items`
+Itens da carteira-alvo na **Trilha por Ativo** (com fases de desbloqueio patrimonial, VP por cota e trava de P/VP).
+- **Colunas:**
+  - `id` (`uuid`, `PRIMARY KEY`, default `gen_random_uuid()`)
+  - `user_id` (`uuid`, `NOT NULL`, FK → `auth.users(id) ON DELETE CASCADE`)
+  - `ticker` (`text`, `NOT NULL`)
+  - `asset_class` (`public.asset_class`, `NOT NULL`, default `'fii'`)
+  - `macro_group` (`text`, `NOT NULL`, default `'outros'`, `CHECK (macro_group IN ('papel', 'tijolo', 'outros'))`)
+  - `subsegment` (`text`, anulável)
+  - `target_weight` (`numeric`, `NOT NULL`, `CHECK (target_weight >= 0 AND target_weight <= 100)`)
+  - `unlock_patrimony_brl` (`numeric`, `NOT NULL`, default `0`, `CHECK (unlock_patrimony_brl >= 0)`)
+  - `phase_number` (`integer`, `NOT NULL`, default `1`, `CHECK (phase_number >= 1)`)
+  - `vp_per_share` (`numeric`, anulável, `CHECK (vp_per_share IS NULL OR vp_per_share > 0)`)
+  - `max_pvp` (`numeric`, anulável, `CHECK (max_pvp IS NULL OR max_pvp > 0)`)
+  - `status` (`text`, `NOT NULL`, default `'active'`, `CHECK (status IN ('active', 'frozen', 'alert'))`)
+  - `notes` (`text`, anulável)
+  - `created_at` (`timestamptz`, `NOT NULL`, default `now()`)
+  - `updated_at` (`timestamptz`, `NOT NULL`, default `now()`)
+- **Restrição única e índices:**
+  - `CONSTRAINT portfolio_plan_items_user_ticker_key UNIQUE (user_id, ticker)`
+  - `portfolio_plan_items_user_id_idx` em `(user_id)`
+  - `portfolio_plan_items_user_phase_idx` em `(user_id, phase_number, unlock_patrimony_brl)`
 
 #### `variable_assets`
 Cadastro consolidado dos ativos de Renda Variável do usuário. **Não possui coluna `notes`** (observações ficam por lançamento em `transactions.notes`).
@@ -282,7 +334,7 @@ Conforme explicitado em [`src/app/actions/portfolio.ts`](../src/app/actions/port
   - **Atualização final:** grava `quantity = v_qty`, `average_price = v_avg` e `total_invested = v_qty * v_avg` em `variable_assets`.
 
 ### 2. Triggers de `updated_at` e Criação de Perfil
-- `set_updated_at()` atualiza `NEW.updated_at := now()` (`BEFORE UPDATE`) nas 6 tabelas com `updated_at`: `user_settings`, `variable_assets`, `fixed_income_assets`, `dividends`, `quotes_cache` e `macro_rates_cache`.
+- `set_updated_at()` atualiza `NEW.updated_at := now()` (`BEFORE UPDATE`) nas 7 tabelas com `updated_at`: `user_settings`, `variable_assets`, `fixed_income_assets`, `dividends`, `portfolio_plan_items`, `quotes_cache` e `macro_rates_cache` (via `portfolio_plan_items_set_updated_at` e demais triggers equivalentes).
 - `handle_new_user()` (`AFTER INSERT ON auth.users`, trigger `on_auth_user_created`) cria automaticamente o registro inicial em `user_settings` (`ON CONFLICT (user_id) DO NOTHING`), além de executar um backfill para usuários já existentes em `auth.users`.
 
 ---
@@ -291,16 +343,16 @@ Conforme explicitado em [`src/app/actions/portfolio.ts`](../src/app/actions/port
 
 O acesso aos dados combina **Row Level Security (RLS)** e **privilégios explícitos de schema/tabela para o PostgREST**:
 
-1. **Tabelas por usuário (`user_settings`, `variable_assets`, `transactions`, `fixed_income_assets`, `dividends`):**
+1. **Tabelas por usuário (`user_settings`, `portfolio_plan_items`, `variable_assets`, `transactions`, `fixed_income_assets`, `dividends`):**
    - Acessadas via `createClient()` (`NEXT_PUBLIC_SUPABASE_ANON_KEY` + cookie de sessão JWT do usuário).
-   - Todas as consultas e mutações filtram por `user_id` e possuem política `FOR ALL TO authenticated USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id)`.
+   - Todas as consultas e mutações filtram por `user_id` e possuem política `FOR ALL TO authenticated USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id)` (incluindo `portfolio_plan_items_owner`).
 2. **Caches globais (`quotes_cache`, `macro_rates_cache`):**
    - Leitura (`SELECT`) liberada para `authenticated` (`USING (true)`).
    - Escrita (`upsert`) feita **exclusivamente no servidor** por meio de `createAdminClient()` (`SUPABASE_SERVICE_ROLE_KEY`), usando `service_role` que ignora RLS.
 3. **Privilégios `GRANT` / `REVOKE` (`supabase/schema.sql`):**
    - `GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;`
    - `REVOKE ALL ON public.quotes_cache, public.macro_rates_cache FROM anon, authenticated;` seguido de `GRANT SELECT ... TO authenticated` e `GRANT ALL ... TO service_role`.
-   - `GRANT SELECT, INSERT, UPDATE, DELETE` nas 5 tabelas por usuário para `authenticated`, e `GRANT ALL` para `service_role`.
+   - `GRANT SELECT, INSERT, UPDATE, DELETE` nas 6 tabelas por usuário (incluindo `portfolio_plan_items`) para `authenticated`, e `GRANT ALL` para `service_role`.
    - `ALTER DEFAULT PRIVILEGES IN SCHEMA public` garantindo que tabelas futuras mantenham os mesmos privilégios para `authenticated` e `service_role`.
    - `NOTIFY pgrst, 'reload schema';` ao final do script para atualizar imediatamente o cache do PostgREST.
 

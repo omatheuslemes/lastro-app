@@ -6,6 +6,19 @@ O formato é baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.
 
 ---
 
+## [1.4.0] - 2026-12-17
+
+### Adicionado
+- **Trilha por Ativo (`portfolio_plan_items` + `user_settings`):** nova tabela `portfolio_plan_items` (com fases, gatilho patrimonial `unlock_patrimony_brl`, `vp_per_share`, `max_pvp` e status `active` / `frozen` / `alert`) e colunas `strategy_mode`, `patrimony_goal_brl`, `monthly_contribution_brl` e `cash_carryover_brl` em `user_settings`, com Server Actions em `src/app/actions/asset-plan.ts`.
+- **Preset em 1 clique Trilha FIIs R$ 100k (`FII_100K_PRESET`):** 11 FIIs (40% Papel / 60% Tijolo) distribuídos em 4 fases progressivas de desbloqueio patrimonial, carregados em 1 clique via `loadFii100kPreset`.
+- **Piloto do Dia 10 (`calculateDay10Orders` e `AssetPlanView`):** motor em `src/lib/portfolio/asset-plan.ts` aplicando a **Regra das 4 Travas** em cotas inteiras (`Aporte + Dividendos + Sobra anterior`), regra do troco (`> R$ 20`), persistência de sobra de caixa, congelamento em 1 toque, links diretos para Investidor10 e Fundos.NET e atalho `+ Lançar` pré-preenchido; na Visão Geral (`/`), faixa de Meta Patrimonial no Hero, resumo macro Papel vs. Tijolo e lista de ativos liberados na fase (inclusive com `0 cotas`).
+- **Suíte de testes da Trilha por Ativo (`scripts/test-asset-plan.ts`):** cobertura unitária de integridade do preset, Mês 1 com `R$ 0` investido, desbloqueio da Fase 2, trava de congelamento (`frozen`), trava de teto de P/VP e edge cases.
+
+### Alterado
+- **Cotações ao vivo para ativos do plano zerados:** `POST /api/quotes/refresh` e `getPortfolioPlanData` passaram a incluir os tickers cadastrados em `portfolio_plan_items` mesmo antes da primeira compra em `variable_assets`, mantendo o SSR 100% não bloqueante via leitura exclusiva de `quotes_cache`.
+
+---
+
 ## [1.3.0] - 2026-12-11
 
 ### Adicionado
