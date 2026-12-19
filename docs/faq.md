@@ -59,3 +59,12 @@ Na aba **Metas & Aporte** (`/carteira?aba=metas`) com o modo **Por Ativo (Trilha
 
 ### 15. Por que o VP por cota (`vp_per_share`) é atualizado manualmente a cada trimestre?
 APIs gratuitas como o Yahoo Finance frequentemente retornam `bookValue` ausente ou desatualizado para FIIs brasileiros, e portais terceiros bloqueiam *scraping* em ambiente Serverless. Manter `vp_per_share` salvo em `portfolio_plan_items` (com links diretos para Investidor10 e Fundos.NET na interface) garante que `P/VP = Cotação ao vivo ÷ VP salvo` seja instantâneo, preciso e imune a bloqueios externos.
+
+### 16. Como registrar um desdobramento (split) ou grupamento (inplit) sem quebrar o preço médio nem o IRPF de anos anteriores?
+No detalhe do ativo em `/carteira`, utilize a seção de eventos corporativos (`applyCorporateEvent` / [`corporate-events.ts`](../src/lib/portfolio/corporate-events.ts)) informando o tipo (`split` ou `inplit`), a proporção (`ratio_from` → `ratio_to`) e a data do evento (`event_date`). O evento é salvo na tabela separada `corporate_events` sem alterar suas compras/vendas originais: ele ajusta a quantidade pelo fator (`ratio_to / ratio_from`), mantém o custo total investido **exatamente inalterado**, recalcula o preço médio e permite reversão limpa caso você exclua o evento (`deleteCorporateEvent`). Como o motor fiscal reconstrói a posição até `31/12` de cada ano, eventos de anos futuros não corrompem declarações anteriores.
+
+### 17. Como funciona o Resumo Fiscal & IRPF (`/configuracoes/fiscal`)?
+O Resumo Fiscal consolida os dados do ano selecionado (`?ano=YYYY`) por meio de [`irpf-engine.ts`](../src/lib/fiscal/irpf-engine.ts):
+- **Bens e Direitos em `31/12`:** reconstrói a custódia e o custo histórico em `31/12` (Renda Variável e Renda Fixa ativa na data) com botão para copiar a discriminação individual ou completa.
+- **Radar de vendas e DARF:** calcula o resultado mensal de **FIIs** (`20%` sobre lucro líquido, código `6015`, com compensação automática de prejuízo acumulado) e de **Ações BR** (isenção quando o total vendido no mês for `<= R$ 20.000`; `15%` acima desse teto, além de alerta preventivo na `/carteira` acima de `R$ 15.000/mês`), além de separar proventos confirmados entre **Isentos** e **JCP**.
+- **Caráter auxiliar:** o relatório é uma ferramenta de conferência pessoal e não substitui os informes oficiais da B3 (Área do Investidor), das corretoras ou a validação com seu contador.

@@ -25,6 +25,7 @@ erDiagram
         numeric patrimony_goal_brl
         numeric monthly_contribution_brl
         numeric cash_carryover_brl
+        jsonb checklist_state
         timestamptz created_at
         timestamptz updated_at
     }
@@ -71,6 +72,19 @@ erDiagram
         numeric unit_price
         numeric fees
         timestamptz executed_at
+        text notes
+        timestamptz created_at
+    }
+
+    corporate_events {
+        uuid id PK
+        uuid user_id
+        text ticker
+        asset_class asset_class
+        text event_type
+        numeric ratio_from
+        numeric ratio_to
+        date event_date
         text notes
         timestamptz created_at
     }
@@ -158,6 +172,7 @@ O schema cria **9 tipos `ENUM` nativos** no PostgreSQL (de forma idempotente) al
 | `public.dividend_source` / `DividendSourceDb` | `"auto" \| "manual"` | Origem do provento em `dividends.source` |
 | `AllocationPresetId` *(TS + `CHECK`)* | `"all_weather" \| "renda_br" \| "crescimento_global" \| "custom"` | Validado via `CHECK` em `user_settings.allocation_preset` |
 | `StrategyMode` *(TS + `CHECK`)* | `"classes" \| "assets"` | Modo de estratégia em `user_settings.strategy_mode` |
+| `CorporateEventType` *(TS + `CHECK`)* | `"split" \| "inplit"` | Tipo de evento corporativo em `corporate_events.event_type` |
 | `PlanMacroGroup` *(TS + `CHECK`)* | `"papel" \| "tijolo" \| "outros"` | Grupo macro em `portfolio_plan_items.macro_group` |
 | `PlanItemStatus` *(TS + `CHECK`)* | `"active" \| "frozen" \| "alert"` | Situação do ativo na trilha em `portfolio_plan_items.status` |
 | `QuoteProvider` *(TS)* | `"yahoo" \| "binance" \| "coingecko" \| "awesomeapi"` | Gravado em `quotes_cache.provider` (`text`) |
@@ -213,9 +228,10 @@ Uma linha por usuário para preferências de interface, controle de cooldown de 
   - `patrimony_goal_brl` (`numeric`, anulável, `CHECK (patrimony_goal_brl IS NULL OR patrimony_goal_brl > 0)` — meta patrimonial da Trilha em `BRL`)
   - `monthly_contribution_brl` (`numeric`, anulável, `CHECK (monthly_contribution_brl IS NULL OR monthly_contribution_brl > 0)` — aporte mensal padrão do Piloto do Dia 10 em `BRL`)
   - `cash_carryover_brl` (`numeric`, `NOT NULL`, default `0`, `CHECK (cash_carryover_brl >= 0)` — sobra de caixa acumulada entre aportes em `BRL`)
+  - `checklist_state` (`jsonb`, `NOT NULL`, default `'{}'::jsonb` — estado do Ritual da Etapa 6 com `monthlyPeriod`, `monthlyCompleted`, `quarterlyPeriod`, `quarterlyCompleted` e `updatedAt`)
   - `created_at` (`timestamptz`, `NOT NULL`, default `now()`)
   - `updated_at` (`timestamptz`, `NOT NULL`, default `now()`)
-- **Migração idempotente incluída:** `supabase/schema.sql` executa `ALTER TABLE public.user_settings ADD COLUMN IF NOT EXISTS ...` para adicionar `allocation_preset`, `allocation_targets`, `monthly_income_goal`, `strategy_mode`, `patrimony_goal_brl`, `monthly_contribution_brl` e `cash_carryover_brl` em bancos criados anteriormente.
+- **Migração idempotente incluída:** `supabase/schema.sql` executa `ALTER TABLE public.user_settings ADD COLUMN IF NOT EXISTS ...` para adicionar `allocation_preset`, `allocation_targets`, `monthly_income_goal`, `strategy_mode`, `patrimony_goal_brl`, `monthly_contribution_brl`, `cash_carryover_brl` e `checklist_state` em bancos criados anteriormente.
 
 #### `portfolio_plan_items`
 Itens da carteira-alvo na **Trilha por Ativo** (com fases de desbloqueio patrimonial, VP por cota e trava de P/VP).
@@ -275,6 +291,21 @@ Histórico de compras e vendas em Renda Variável vinculadas a `variable_assets`
   - `created_at` (`timestamptz`, `NOT NULL`, default `now()`)
 - **Índices:** `transactions_user_id_idx` em `(user_id)` e `transactions_asset_executed_idx` em `(asset_id, executed_at, created_at)`.
 
+#### `corporate_events`
+Eventos corporativos de Renda Variável (desdobramento `split` e grupamento `inplit`), armazenados por `(user_id, ticker, asset_class)` para manter a linha do tempo histórica intacta.
+- **Colunas:**
+  - `id` (`uuid`, `PRIMARY KEY`, default `gen_random_uuid()`)
+  - `user_id` (`uuid`, `NOT NULL`, FK → `auth.users(id) ON DELETE CASCADE`)
+  - `ticker` (`text`, `NOT NULL`)
+  - `asset_class` (`public.asset_class`, `NOT NULL`)
+  - `event_type` (`text`, `NOT NULL`, `CHECK (event_type IN ('split', 'inplit'))`)
+  - `ratio_from` (`numeric`, `NOT NULL`, `CHECK (ratio_from > 0)`)
+  - `ratio_to` (`numeric`, `NOT NULL`, `CHECK (ratio_to > 0)`)
+  - `event_date` (`date`, `NOT NULL`)
+  - `notes` (`text`, anulável)
+  - `created_at` (`timestamptz`, `NOT NULL`, default `now()`)
+- **Índices:** `corporate_events_user_id_idx` em `(user_id)` e `corporate_events_user_ticker_date_idx` em `(user_id, ticker, event_date)`.
+
 #### `fixed_income_assets`
 Títulos de Renda Fixa em BRL. A tabela **não possui coluna física `type`**: o tipo de exibição (`cdb`, `lci`, `lca`, `tesouro_selic`, `tesouro_ipca`, `tesouro_prefixado`, `debenture`, `outro`) é inferido em tempo de leitura a partir de `name` e `indexer` por `inferFixedIncomeType()` em [`src/lib/portfolio/types.ts`](../src/lib/portfolio/types.ts).
 - **Colunas:**
@@ -327,11 +358,12 @@ Proventos recebidos ou aguardando confirmação, armazenados em colunas nativas 
 ### 1. Recálculo de Preço Médio, Custódia e `total_invested`
 Conforme explicitado em [`src/app/actions/portfolio.ts`](../src/app/actions/portfolio.ts):
 - A aplicação **nunca** escreve `quantity`, `average_price` ou `total_invested` diretamente em `variable_assets`.
-- Ao inserir, atualizar ou excluir um registro em `transactions`, o trigger `transactions_recalculate` (`AFTER INSERT OR UPDATE OR DELETE`) chama `transactions_recalculate_trigger()` → `recalculate_variable_asset(asset_id)` (`SECURITY DEFINER`, `SET search_path = public`).
-- A função percorre todas as transações do ativo ordenadas cronologicamente por `(executed_at, created_at, id)`:
-  - **Compra (`buy`):** soma taxas ao custo e recalcula `v_avg = (v_qty * v_avg + tx.quantity * tx.unit_price + tx.fees) / (v_qty + tx.quantity)` e `v_qty = v_qty + tx.quantity`.
-  - **Venda (`sell`):** verifica se `tx.quantity > v_qty + 0.00000001`; em caso positivo, lança exceção `Saldo insuficiente: a venda de % excede a quantidade em custódia (%).` com `ERRCODE = '23514'`. Vendas parciais mantêm `v_avg`; liquidação total (`v_qty <= 0.00000001`) zera `v_qty` e `v_avg`.
-  - **Atualização final:** grava `quantity = v_qty`, `average_price = v_avg` e `total_invested = v_qty * v_avg` em `variable_assets`.
+- Ao inserir, atualizar ou excluir um registro em `transactions`, o trigger `transactions_recalculate` (`AFTER INSERT OR UPDATE OR DELETE`) chama `transactions_recalculate_trigger()` → `recalculate_variable_asset(asset_id)` (`SECURITY DEFINER`, `SET search_path = public`), enquanto mutações em `corporate_events` acionam o recálculo na aplicação via `recalculateVariableAssetWithEvents` (em `src/app/actions/portfolio.ts`).
+- A função `public.recalculate_variable_asset` intercala `transactions` e `corporate_events` (filtrados por `user_id`, `ticker` e `asset_class`) em ordem cronológica determinística: no mesmo dia (`YYYY-MM-DD`), executa `buy` (prioridade `0`) → evento corporativo `split`/`inplit` (prioridade `1`) → `sell` (prioridade `2`), desempatando por timestamp e `id`:
+  - **Compra (`buy`):** soma taxas ao custo (`v_invested := v_invested + qty * unit_price + fees`), incrementa `v_qty` e recalcula `v_avg := v_invested / v_qty`.
+  - **Evento corporativo (`split` / `inplit`):** quando `v_qty > 0.00000001`, aplica `v_factor := ratio_to / ratio_from`, multiplica `v_qty` (com snap para inteiros próximos de `1e-7`), **mantém `v_invested` inalterado** e recalcula `v_avg := v_invested / v_qty`.
+  - **Venda (`sell`):** verifica se `tx.quantity > v_qty + 0.00000001`; em caso positivo, lança exceção `Saldo insuficiente: a venda de % excede a quantidade em custódia (%).` com `ERRCODE = '23514'`. Vendas parciais reduzem `v_invested` proporcionalmente mantendo `v_avg`; liquidação total (`v_qty <= 0.00000001`) zera `v_qty`, `v_avg` e `v_invested`.
+  - **Atualização final:** grava `quantity = v_qty`, `average_price = v_avg` e `total_invested = v_invested` em `variable_assets`.
 
 ### 2. Triggers de `updated_at` e Criação de Perfil
 - `set_updated_at()` atualiza `NEW.updated_at := now()` (`BEFORE UPDATE`) nas 7 tabelas com `updated_at`: `user_settings`, `variable_assets`, `fixed_income_assets`, `dividends`, `portfolio_plan_items`, `quotes_cache` e `macro_rates_cache` (via `portfolio_plan_items_set_updated_at` e demais triggers equivalentes).
@@ -343,16 +375,16 @@ Conforme explicitado em [`src/app/actions/portfolio.ts`](../src/app/actions/port
 
 O acesso aos dados combina **Row Level Security (RLS)** e **privilégios explícitos de schema/tabela para o PostgREST**:
 
-1. **Tabelas por usuário (`user_settings`, `portfolio_plan_items`, `variable_assets`, `transactions`, `fixed_income_assets`, `dividends`):**
+1. **Tabelas por usuário (`user_settings`, `portfolio_plan_items`, `variable_assets`, `transactions`, `corporate_events`, `fixed_income_assets`, `dividends`):**
    - Acessadas via `createClient()` (`NEXT_PUBLIC_SUPABASE_ANON_KEY` + cookie de sessão JWT do usuário).
-   - Todas as consultas e mutações filtram por `user_id` e possuem política `FOR ALL TO authenticated USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id)` (incluindo `portfolio_plan_items_owner`).
+   - Todas as consultas e mutações filtram por `user_id` e possuem política `FOR ALL TO authenticated USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id)` (incluindo `portfolio_plan_items_owner` e `corporate_events_owner`).
 2. **Caches globais (`quotes_cache`, `macro_rates_cache`):**
    - Leitura (`SELECT`) liberada para `authenticated` (`USING (true)`).
    - Escrita (`upsert`) feita **exclusivamente no servidor** por meio de `createAdminClient()` (`SUPABASE_SERVICE_ROLE_KEY`), usando `service_role` que ignora RLS.
 3. **Privilégios `GRANT` / `REVOKE` (`supabase/schema.sql`):**
    - `GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;`
    - `REVOKE ALL ON public.quotes_cache, public.macro_rates_cache FROM anon, authenticated;` seguido de `GRANT SELECT ... TO authenticated` e `GRANT ALL ... TO service_role`.
-   - `GRANT SELECT, INSERT, UPDATE, DELETE` nas 6 tabelas por usuário (incluindo `portfolio_plan_items`) para `authenticated`, e `GRANT ALL` para `service_role`.
+   - `GRANT SELECT, INSERT, UPDATE, DELETE` nas 7 tabelas por usuário (incluindo `portfolio_plan_items` e `corporate_events`) para `authenticated`, e `GRANT ALL` para `service_role`.
    - `ALTER DEFAULT PRIVILEGES IN SCHEMA public` garantindo que tabelas futuras mantenham os mesmos privilégios para `authenticated` e `service_role`.
    - `NOTIFY pgrst, 'reload schema';` ao final do script para atualizar imediatamente o cache do PostgREST.
 

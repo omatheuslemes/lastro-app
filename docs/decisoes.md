@@ -107,3 +107,19 @@ Este documento registra as principais decisões técnicas tomadas no **Lastro**,
 - **Contexto:** O Floating Glass Pill Dock no mobile foi projetado para 4 rotas principais (`/`, `/carteira`, `/proventos`, `/configuracoes`). Adicionar uma 5ª aba dedicada para a Trilha por Ativo degradaria a ergonomia em telas estreitas (`375px`) e fragmentaria o planejamento de aportes.
 - **Decisão:** Manter os dois modos convivendo dentro de `/carteira?aba=metas` por meio do seletor **`Por Classe`** | **`Por Ativo (Trilha)`**, controlados por `user_settings.strategy_mode` (`'classes' | 'assets'`), refletindo automaticamente no `AllocationCard` e no Hero da Visão Geral (`/`).
 - **Consequências:** As 4 abas do dock mobile são preservadas e o usuário pode operar aportes em cotas inteiras por fases sem perder ou sobrescrever suas metas macro por classe.
+
+---
+
+## ADR-14 — Eventos corporativos como trilha cronológica separada (sem mutar transações antigas)
+
+- **Contexto:** Aplicar um desdobramento (`split`) ou grupamento (`inplit`) multiplicando diretamente as linhas antigas em `transactions` destruiria a rastreabilidade das notas de corretagem originais e faria com que eventos de anos posteriores corrompessem a posição histórica em `31/12` de anos anteriores no IRPF.
+- **Decisão:** Registrar splits e inplits na tabela dedicada `corporate_events` (por `user_id`, `ticker` e `asset_class`) e intercalá-los cronologicamente (`buy` → evento → `sell`) tanto no trigger `public.recalculate_variable_asset` quanto na função pura [`reconstructPositionTimeline`](../src/lib/portfolio/corporate-events.ts), mantendo o custo total investido inalterado e permitindo reversão limpa ao excluir o evento.
+- **Consequências:** O histórico original de compras/vendas permanece intacto, a apuração fiscal de anos anteriores em `31/12` fica imune a eventos futuros e o preço médio atual continua 100% consistente.
+
+---
+
+## ADR-15 — Resumo Fiscal como ferramenta de conferência sob `/configuracoes/fiscal`
+
+- **Contexto:** Consolidar Bens e Direitos em `31/12`, radar mensal de DARF e proventos anuais agrega alto valor no período de declaração de IRPF, mas criar uma 5ª aba no dock mobile quebraria a ergonomia da navegação principal (ADR-13), e o Lastro não substitui relatórios oficiais da B3/corretoras.
+- **Decisão:** Posicionar o Resumo Fiscal & IRPF como sub-rota autenticada `/configuracoes/fiscal` (acessada a partir de `/configuracoes`), alimentada pelo motor puro [`irpf-engine.ts`](../src/lib/fiscal/irpf-engine.ts) e [`fiscal-service.ts`](../src/lib/fiscal/fiscal-service.ts), exibindo aviso explícito de que os cálculos têm caráter auxiliar de conferência frente aos informes oficiais da B3 e das corretoras.
+- **Consequências:** As 4 abas do Floating Glass Pill Dock permanecem intactas, o usuário ganha um relatório completo de conferência fiscal e os limites de responsabilidade frente aos documentos oficiais ficam claros.

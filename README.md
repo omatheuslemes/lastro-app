@@ -16,16 +16,18 @@ Aplicação web e PWA *mobile-first* com estética **Swiss Fintech 100% numéric
 - **Visão Geral estratégica (`/`):** Patrimônio Total (com variação do dia, ganho acumulado e indicação discreta de `Reserva` quando houver títulos marcados como Reserva de Emergência), **faixa de Meta Patrimonial no Hero** (`Meta · % · Faltam R$`) e fase atual / próximo gatilho de desbloqueio quando a **Trilha por Ativo** está ativa, **2 KPIs compactos** (*Total Investido* e *Proventos no Mês*), card unificado da **Estratégia Ativa** (`AllocationCard` exibindo todas as classes no modo **Por Classe** — com *Para equilibrar sem vender* — ou o resumo macro **Papel vs. Tijolo** e a lista dos ativos liberados na fase no modo **Por Ativo**, inclusive com `0 cotas` abrindo o cadastro pré-preenchido) e **Maiores Posições** (`TopPositionsCard`).
 - **Carteira (`/carteira`) em duas abas:**
   - **Posições:**
-    - **Renda Variável (7 classes):** Ações BR (`acao_br`), FIIs (`fii`), ETFs BR (`etf_br`), BDRs (`bdr`), Stocks EUA (`stock_us`), ETFs EUA (`etf_us`) e Cripto (`cripto`), com normalização automática de ticker e recálculo cronológico de quantidade, preço médio e `total_invested` via trigger no PostgreSQL.
+    - **Renda Variável (7 classes) & Eventos Corporativos (Split / Inplit):** Ações BR (`acao_br`), FIIs (`fii`), ETFs BR (`etf_br`), BDRs (`bdr`), Stocks EUA (`stock_us`), ETFs EUA (`etf_us`) e Cripto (`cripto`), com normalização automática de ticker, recálculo cronológico (`buy` → evento → `sell`) de quantidade, preço médio e `total_invested`, registro de desdobramentos e grupamentos no detalhe do ativo com prévia instantânea, custo total inalterado e reversão ao excluir, além de alerta preventivo quando vendas de Ações BR no mês superam `R$ 15.000`.
     - **Renda Fixa Líquida & Vencimento (8 tipos inferidos / 4 indexadores):** CDB, LCI, LCA, Tesouro Selic, Tesouro IPCA+, Tesouro Prefixado, Debênture e Outro, indexados a `% do CDI`, `% da Selic`, `IPCA + %` ou `Prefixado` (base 252 dias úteis), com cálculo oficial de **IOF regressivo** (dias `1..29`, Decreto nº 6.306/2007) + **IR regressivo** (`22,5%` a `15%`), suporte a títulos **Isentos de IR** (`is_tax_exempt`, com pré-marcação automática na UI para LCI/LCA/CRI/CRA), flag **Reserva de Emergência** (`is_emergency_fund`), badges de vencimento próximo (`<= 30 dias`) ou vencido e suporte a resgate/histórico.
   - **Metas & Aporte (`?aba=metas`):** seletor **`Por Classe`** | **`Por Ativo (Trilha)`** convivendo sem criar uma 5ª aba:
     - **Por Classe:** 3 presets de referência educacional (*Blindada (All Weather)*, *Renda Passiva BR* e *Crescimento Global*), editor personalizado de percentuais (soma exata de 100%) e **Calculadora de Rebalanceamento somente por compra** (nunca sugere vendas e **exclui automaticamente a Reserva de Emergência** da base das metas).
-    - **Trilha por Ativo & Piloto do Dia 10 (`?aba=metas`):** carga em 1 clique do preset educacional **Trilha FIIs R$ 100k** (11 FIIs, 40% Papel / 60% Tijolo, 4 Fases progressivas), **Piloto do Dia 10** com a **Regra das 4 Travas** em cotas inteiras (`Aporte + Dividendos + Sobra anterior`), regra do troco (`> R$ 20`), atalho `+ Lançar` pré-preenchido, persistência de sobra de caixa (`cash_carryover_brl`), congelamento em 1 toque e links diretos para Investidor10 e Fundos.NET.
+    - **Trilha por Ativo, Piloto do Dia 10 & Ritual da Etapa 6 (`?aba=metas`):** carga em 1 clique do preset educacional **Trilha FIIs R$ 100k** (11 FIIs, 40% Papel / 60% Tijolo, 4 Fases progressivas), **Piloto do Dia 10** com a **Regra das 4 Travas** em cotas inteiras (`Aporte + Dividendos + Sobra anterior`), regra do troco (`> R$ 20`), atalho `+ Lançar` pré-preenchido, persistência de sobra de caixa (`cash_carryover_brl`), congelamento em 1 toque, links diretos para Investidor10 e Fundos.NET, **Ritual da Etapa 6** (card colapsável mensal/trimestral com reset automático `YYYY-MM` / `YYYY-Q#` persistido em `user_settings.checklist_state`) e badge `VP >90d` para ativos liberados na Trilha.
 - **Cadastro sem fricção (`TickerCombobox`):** catálogo local instantâneo (`0ms`, **228 ativos** BR/EUA/Cripto em `src/lib/market/ticker-catalog.ts`) combinado com busca ao vivo debounced em `GET /api/quotes/search` (Yahoo Finance `search` + cache de 1h da Binance Vision).
 - **Proventos (`/proventos`):** **4 KPIs** no topo (*Recebido no Mês*, *Recebido no Ano*, *Média Mensal (12m)* e **Yield on Cost (12m)** calculado sobre Renda Variável ativa excluindo cripto), **Meta de Renda Mensal** (`IncomeGoalCard`, salva em `user_settings.monthly_income_goal`), seletor segmentado **Ranking por Ativo** (`12 meses`, `Este ano`, `Tudo`) | **Número Mágico (Bola de Neve)** (`MagicNumberCard` / `magic-number.ts`), **Resumo Mensal** 100% tabular (`6` ou `12` meses em `DividendsMonthlyTable`), detecção automática dos últimos 90 dias (`/api/dividends/sync`) com fila de confirmação/descarte e lançamento manual.
 - **Cotações server-side com cache inteligente:** TTL de **15 minutos** durante pregão aberto, respeito automático às janelas de negociação (B3, EUA, FX e Cripto 24/7) e fallback entre provedores gratuitos (`yahoo-finance2`, `data-api.binance.vision`, CoinGecko e AwesomeAPI).
 - **Séries oficiais do Banco Central (SGS/BCB):** sincronização automática com cache de **12 horas** para CDI diário (`12`), Selic diária (`11`), IPCA mensal (`433`) e Meta Selic (`432`), consultada sob demanda apenas quando há Renda Fixa ativa.
+- **Resumo Fiscal & IRPF (`/configuracoes/fiscal`):** posição consolidada em `31/12` (Renda Variável imune a eventos corporativos posteriores + Renda Fixa ativa) com cópia de discriminação individual ou total, radar mensal de vendas e DARF (FIIs `20%` cód. `6015` com compensação de prejuízo acumulado; Ações BR com isenção até `R$ 20.000/mês` e `15%` acima do teto) e proventos anuais separados entre Isentos e JCP.
 - **Exportação CSV padrão pt-BR:** geração de arquivos UTF-8 com BOM (`;`, CRLF e proteção contra *CSV/Formula Injection*) para posição atual, movimentações e proventos confirmados, compatível com Excel e Apple Numbers.
+- **Qualidade & CI:** 4 suítes de testes unitários financeiros (`scripts/test-*.ts`) + pipeline automatizado no GitHub Actions ([`.github/workflows/ci.yml`](./.github/workflows/ci.yml)) validando testes, TypeScript, ESLint e build.
 - **UX Mobile, Privacidade & Performance:** **Floating Glass Pill Dock** (`BottomNav`) no mobile respeitando *safe-area* iOS/Android, skeletons nativos `loading.tsx` em todas as 4 rotas autenticadas, feedback instantâneo de navegação (`useLinkStatus` + barra superior esmeralda `#10B981`), SSR 100% sem chamadas HTTP externas bloqueantes, modo privacidade (`hide_balances`) e tema (`system` / `light` / `dark`) sincronizados em `user_settings`.
 
 ---
@@ -119,7 +121,9 @@ Aplicação web e PWA *mobile-first* com estética **Swiss Fintech 100% numéric
 
 ```text
 lastro-app/
-├── .github/                  # Templates de Issues e Pull Requests
+├── .github/
+│   └── workflows/
+│       └── ci.yml            # Pipeline CI (testes unitários, tsc, lint e build)
 ├── docs/                     # Documentação técnica e guias (com diagramas Mermaid)
 ├── public/
 │   └── icons/                # Ícones PWA
@@ -131,16 +135,17 @@ lastro-app/
 │       ├── icon-maskable-512.png
 │       └── icon.svg
 ├── scripts/
-│   ├── test-allocation-calc.ts # Testes de metas, Reserva excluída, rebalanceamento, gap, ranking e magic-number
-│   ├── test-asset-plan.ts      # Testes da Trilha por Ativo (fases, P/VP, travas e Piloto do Dia 10 em cotas inteiras)
-│   └── test-market-calc.ts     # Testes de símbolos, janelas de pregão, RF líquida (IOF/IR) e vencimento
+│   ├── test-allocation-calc.ts      # Testes de metas, Reserva excluída, rebalanceamento, gap, ranking e magic-number
+│   ├── test-asset-plan.ts           # Testes da Trilha por Ativo (fases, P/VP, travas e Piloto do Dia 10 em cotas inteiras)
+│   ├── test-fiscal-and-events.ts    # Testes de Eventos Corporativos, IRPF/DARF, Proventos e Checklist
+│   └── test-market-calc.ts          # Testes de símbolos, janelas de pregão, RF líquida (IOF/IR) e vencimento
 ├── supabase/
 │   ├── migrations/
 │   │   └── 20261211_fix_grants.sql # Migração idempotente de GRANTs e políticas RLS
-│   └── schema.sql            # Schema oficial: 9 ENUMs, 8 tabelas, triggers, RLS e GRANTs
+│   └── schema.sql            # Schema oficial: 9 ENUMs, 9 tabelas, triggers, RLS e GRANTs
 ├── src/
 │   ├── app/
-│   │   ├── (app)/            # Rotas autenticadas (/, /carteira, /proventos, /configuracoes) + skeletons loading.tsx
+│   │   ├── (app)/            # Rotas autenticadas (/, /carteira, /proventos, /configuracoes, /configuracoes/fiscal) + loading.tsx
 │   │   ├── actions/          # Server Actions: auth.ts, portfolio.ts, dividends.ts, allocation.ts, asset-plan.ts
 │   │   ├── api/              # Route Handlers (/api/quotes/{lookup,refresh,search}, /api/macro/sync, /api/dividends/sync, /api/export/csv)
 │   │   ├── login/            # Página pública de login e cadastro
@@ -151,17 +156,18 @@ lastro-app/
 │   │   ├── overview/         # OverviewView, AllocationCard (Estratégia Ativa) e TopPositionsCard
 │   │   ├── portfolio/        # PortfolioView, allocation-plan-view.tsx, asset-plan-view.tsx, ticker-combobox.tsx e diálogos
 │   │   ├── providers/        # Contextos de tema e privacidade sincronizados
-│   │   ├── settings/         # Configurações e exportação CSV
+│   │   ├── settings/         # Configurações, exportação CSV e fiscal-report-view.tsx
 │   │   ├── ui/               # Primitivos shadcn/ui
 │   │   └── ui-lastro/        # Componentes numéricos padronizados (Money, Percent, KpiCard, EmptyState)
 │   ├── lib/
 │   │   ├── dividends/        # Regras de proventos, ranking/YoC 12m (dividend-ranking.ts), magic-number.ts e sync automático
 │   │   ├── export/           # Gerador CSV pt-BR com proteção contra Formula Injection
+│   │   ├── fiscal/           # Motor fiscal anual (irpf-engine.ts) e serviço SSR (fiscal-service.ts)
 │   │   ├── market/           # Normalização, catálogo local (228 ativos), janelas de pregão, cálculo RF e provedores
-│   │   ├── portfolio/        # Snapshot consolidado, metas de alocação (allocation-targets.ts), Trilha por Ativo (asset-plan.ts) e tipos
+│   │   ├── portfolio/        # Snapshot, metas (allocation-targets.ts), Trilha (asset-plan.ts), corporate-events.ts e ritual-checklist.ts
 │   │   └── supabase/         # Clients server (com getAuthenticatedUser via React.cache), browser, middleware e admin
 │   ├── types/
-│   │   └── database.ts       # Tipagem estrita das 8 tabelas e enums do PostgreSQL
+│   │   └── database.ts       # Tipagem estrita das 9 tabelas e enums do PostgreSQL
 │   └── proxy.ts              # Middleware/Proxy do Next.js 16 para renovação de sessão
 ├── .env.example              # Modelo seguro de variáveis de ambiente
 ├── next.config.ts            # Configuração Next.js (serverExternalPackages: yahoo-finance2)
@@ -180,7 +186,8 @@ lastro-app/
 | `/` | Visão Geral (Patrimônio Total com indicação de `Reserva`, 2 KPIs compactos, card unificado da Estratégia Ativa e Maiores Posições) | Obrigatória |
 | `/carteira` | Carteira detalhada nas abas **Posições** (`?classe=acao_br\|...\|renda_fixa`) e **Metas & Aporte** (`?aba=metas`) | Obrigatória |
 | `/proventos` | 4 KPIs (incluindo YoC 12m), Meta de Renda Mensal, seletor Ranking por Ativo \| Número Mágico, Resumo Mensal tabular (`6`/`12` meses), fila e histórico | Obrigatória |
-| `/configuracoes` | Tema, privacidade, sincronização manual de cotações/BCB e exportação CSV | Obrigatória |
+| `/configuracoes` | Tema, privacidade, sincronização manual de cotações/BCB, acesso ao Resumo Fiscal e exportação CSV | Obrigatória |
+| `/configuracoes/fiscal` | Resumo Fiscal & IRPF anual (`?ano=YYYY`): posição em `31/12`, radar mensal de DARF (FIIs e Ações BR) e proventos Isentos vs. JCP | Obrigatória |
 | `/login` | Autenticação e criação de conta via Supabase Auth | Pública |
 
 ### API Route Handlers (`runtime = "nodejs"`)

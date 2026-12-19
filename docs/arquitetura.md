@@ -21,7 +21,7 @@ flowchart TD
 
     Actions --> SupabaseUser["Supabase Client (anon + cookie JWT / RLS)"]
     ApiRoutes --> SupabaseUser
-    AppRoutes -->|"Leitura SSR 100% nao bloqueante"| PortfolioSvc["portfolio-service.ts & dividend-service.ts"]
+    AppRoutes -->|"Leitura SSR 100% nao bloqueante"| PortfolioSvc["portfolio-service.ts, dividend-service.ts & fiscal-service.ts"]
 
     Combobox --> LocalCatalog["Catalogo Local (228 ativos, 0ms)"]
     Combobox -->|"Debounce 250ms"| SearchHandler["/api/quotes/search"]
@@ -34,7 +34,7 @@ flowchart TD
 
     QuoteSvc -->|"service_role (createAdminClient)"| QuotesCache[("quotes_cache")]
     MacroSvc -->|"service_role (createAdminClient)"| MacroCache[("macro_rates_cache")]
-    SupabaseUser --> UserTables[("Tabelas RLS: user_settings, portfolio_plan_items, variable_assets, transactions, fixed_income_assets, dividends")]
+    SupabaseUser --> UserTables[("Tabelas RLS: user_settings, portfolio_plan_items, variable_assets, transactions, corporate_events, fixed_income_assets, dividends")]
 
     QuoteSvc -->|"B3 / EUA / FX"| Yahoo["yahoo-finance2 (lote + fallback individual)"]
     QuoteSvc -->|"Fallback FX USD/BRL"| Awesome["AwesomeAPI"]
@@ -55,13 +55,13 @@ flowchart TD
 - Como segunda camada (*defesa em profundidade*), o layout autenticado `src/app/(app)/layout.tsx` e todas as páginas utilizam `getAuthenticatedUser()` (`React.cache`), enquanto Server Actions e Route Handlers validam novamente `supabase.auth.getUser()`.
 
 ### 2. Server Components, Server Actions e Route Handlers
-- **Server Components (`src/app/(app)/**`):** renderizam o estado inicial diretamente no servidor via `getPortfolioSnapshot(user.id)`, `getPortfolioPlanData(user.id)`, `getUserAllocationSettings(user.id)` e `getDividendsOverview(user.id)`, sem expor lógica de cálculo ou chaves secretas ao cliente.
+- **Server Components (`src/app/(app)/**`):** renderizam o estado inicial diretamente no servidor via `getPortfolioSnapshot(user.id)`, `getPortfolioPlanData(user.id)`, `getUserAllocationSettings(user.id)`, `getDividendsOverview(user.id)` e `getAnnualFiscalData(user.id, requestedYear)` (`/configuracoes/fiscal`), sem expor lógica de cálculo ou chaves secretas ao cliente.
 - **Server Actions (`src/app/actions/`):** concentram mutações de usuário:
   - `auth.ts`: `signIn`, `signUp`, `signOut`, preferências de tema e privacidade (`saveThemePreference`, `saveHideBalancesPreference`);
-  - `portfolio.ts`: lançamento/exclusão de transações de Renda Variável e CRUD/resgate de Renda Fixa;
+  - `portfolio.ts`: lançamento/exclusão de transações de Renda Variável, gestão de eventos corporativos (`getAssetCorporateEvents`, `applyCorporateEvent`, `deleteCorporateEvent` com recálculo via `recalculateVariableAssetWithEvents`) e CRUD/resgate de Renda Fixa;
   - `dividends.ts`: criação manual, confirmação, descarte, exclusão de proventos e persistência da meta de renda mensal (`saveMonthlyIncomeGoal`);
   - `allocation.ts`: persistência das metas de alocação por classe (`saveAllocationPlan`, definindo `strategy_mode = "classes"`);
-  - `asset-plan.ts`: carga do preset oficial (`loadFii100kPreset`), configurações da trilha (`updateStrategyPlanSettings`) e CRUD/status de `portfolio_plan_items` (`upsertPlanItem`, `deletePlanItem`, `togglePlanItemStatus`).
+  - `asset-plan.ts`: carga do preset oficial (`loadFii100kPreset`), configurações da trilha (`updateStrategyPlanSettings`), CRUD/status de `portfolio_plan_items` (`upsertPlanItem`, `deletePlanItem`, `togglePlanItemStatus`) e persistência do checklist (`saveChecklistState`).
 - **Route Handlers (`src/app/api/**/route.ts`):** os **6 endpoints** utilizam `export const runtime = "nodejs"` por conta de `yahoo-finance2` (também declarado em `serverExternalPackages` no `next.config.ts`). Atendem consulta unitária (`/api/quotes/lookup`), busca híbrida (`/api/quotes/search`), refresh em lote (`/api/quotes/refresh`), sync do BCB (`/api/macro/sync`), sync de proventos (`/api/dividends/sync`) e download CSV (`/api/export/csv`).
 
 ---
@@ -166,3 +166,34 @@ Todas as requisições externas de cotação/macro possuem timeout de **8 segund
   2. **Trava 2 (Fase & Atraso):** considera apenas itens desbloqueados e prioriza ativos recém-desbloqueados com `0 cotas` (quando já existe patrimônio), seguidos pelo maior déficit em `R$` e menor `P/VP`.
   3. **Trava 3 (Teto de P/VP):** bloqueia novas compras quando `currentPvp > max_pvp`, listando-os em `skippedByPvp`.
   4. **Trava 4 (Concentração & Troco):** limita a sugestão a até `maxAssetsPerMonth` (padrão `3`) ativos por mês e aplica a **Regra do Troco** (`minLeftoverToTopUp = 20`): enquanto a sobra for `> R$ 20`, adiciona `+1` cota inteira do ativo elegível mais acessível com déficit/menor `P/VP`.
+
+---
+
+## Motor Cronológico de Eventos Corporativos (`src/lib/portfolio/corporate-events.ts`)
+
+- `reconstructPositionTimeline(transactions, corporateEvents, options)` reconstrói a posição histórica de um ativo até uma data de corte (`cutoffDate`), ordenando entradas no mesmo dia (`YYYY-MM-DD`) de forma determinística: `buy` (`0`) → evento corporativo `split`/`inplit` (`1`) → `sell` (`2`).
+- **Invariante de custo:** ao aplicar um evento (`factor = ratio_to / ratio_from`), multiplica `quantity` pelo fator (com snap para inteiros dentro de `1e-7`), **mantém `totalInvested` exatamente inalterado** e recalcula `averagePrice = totalInvested / newQuantity`. Em grupamentos (`inplit` ou `factor < 1`) para `fii` e `acao_br`, sinaliza eventual fração residual (`fractionalWarning`).
+- `previewCorporateEvent` calcula uma prévia instantânea do impacto antes da confirmação na UI sem alterar dados persistidos.
+
+---
+
+## Motor Fiscal Anual & IRPF ([`irpf-engine.ts`](../src/lib/fiscal/irpf-engine.ts) + [`fiscal-service.ts`](../src/lib/fiscal/fiscal-service.ts))
+
+- `getAnnualFiscalData(userId, requestedYear)` busca em paralelo as tabelas do usuário (`variable_assets`, `transactions`, `corporate_events`, `fixed_income_assets`, `dividends` confirmados e `quotes_cache` para `USDBRL=X`) e delega a apuração pura para `calculateAnnualTaxReport`:
+  - **Posição em `31/12`:** usa `reconstructPositionTimeline` com `cutoffDate = "{year}-12-31"` para que eventos corporativos de anos seguintes não distorçam o histórico de Bens e Direitos, gerando textos prontos de discriminação para Renda Variável e Renda Fixa ativa naquela data.
+  - **Radar mensal de vendas e DARF:** apura vendas mensais em **FIIs** (`20%`, código `6015`, sem isenção mensal, com compensação cronológica de prejuízo acumulado) e **Ações BR** (isenção para vendas totais `<= R$ 20.000/mês`; `15%` sobre o lucro líquido compensado acima do limite). Adicionalmente, `calculateMonthBrazilStockSalesBrl` alimenta o alerta preventivo na tela `/carteira` quando vendas de Ações BR no mês ultrapassam `R$ 15.000`.
+  - **Proventos anuais:** agrupa proventos confirmados do ano separando **Isentos** (`dividendo`, `rendimento_fii`, `bonificacao`, `outro`) e **JCP** (`jcp`).
+
+---
+
+## Ritual da Etapa 6 e Normalização de Período (`src/lib/portfolio/ritual-checklist.ts`)
+
+- `normalizeChecklistState(raw, todayIso)` mantém listas separadas de itens concluídos para o ritual **mensal** (`YYYY-MM`, 4 itens) e **trimestral** (`YYYY-Q#`, 4 itens), resetando automaticamente a lista correspondente na virada de mês ou trimestre e persistindo em `user_settings.checklist_state` via `saveChecklistState`.
+- `isVpStale90Days(updatedAt, referenceDateIso)` identifica ativos liberados na Trilha cujo `vp_per_share` não é atualizado há mais de `90` dias, exibindo o badge `VP >90d` na UI.
+
+---
+
+## Integração Contínua (CI — [`.github/workflows/ci.yml`](../.github/workflows/ci.yml))
+
+- Executado em `push` e `pull_request` para `main` (com `concurrency` cancelando execuções anteriores da mesma branch) em `ubuntu-latest` com Node `22`.
+- Valida em ordem: `npm ci`, os 4 scripts de testes unitários financeiros (`scripts/test-*.ts`), `npx tsc --noEmit`, `npm run lint` e `npm run build` (utilizando placeholders seguros para `NEXT_PUBLIC_SUPABASE_URL` e `NEXT_PUBLIC_SUPABASE_ANON_KEY`, sem dependência de secrets reais).

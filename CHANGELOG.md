@@ -6,6 +6,19 @@ O formato é baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.
 
 ---
 
+## [1.5.0] - 2026-12-19
+
+### Adicionado
+- **Eventos Corporativos (`corporate_events` + `src/lib/portfolio/corporate-events.ts`):** nova tabela `corporate_events` com RLS e `GRANT`s, registro de desdobramentos (`split`) e grupamentos (`inplit`) no detalhe do ativo via `applyCorporateEvent` / `deleteCorporateEvent` (`src/app/actions/portfolio.ts`), prévia instantânea (`previewCorporateEvent`), manutenção exata do custo total investido e recálculo cronológico determinístico (`buy` → evento → `sell`) tanto no PostgreSQL (`public.recalculate_variable_asset`) quanto em `reconstructPositionTimeline`.
+- **Resumo Fiscal & IRPF (`/configuracoes/fiscal`):** nova rota autenticada (`src/app/(app)/configuracoes/fiscal/page.tsx`) alimentada por `getAnnualFiscalData` (`src/lib/fiscal/fiscal-service.ts`), `calculateAnnualTaxReport` (`src/lib/fiscal/irpf-engine.ts`) e `FiscalReportView` (`src/components/settings/fiscal-report-view.tsx`) com:
+  - Posição consolidada em `31/12` (Renda Variável imune a eventos corporativos posteriores + Renda Fixa ativa) e cópia de discriminação individual ou total para o programa da Receita Federal;
+  - Radar mensal de vendas e DARF: FIIs (`20%`, código `6015`, com compensação de prejuízo acumulado) e Ações BR (isenção até `R$ 20.000/mês`, `15%` acima do teto, e alerta preventivo acima de `R$ 15.000/mês` em `/carteira` via `calculateMonthBrazilStockSalesBrl`);
+  - Proventos anuais confirmados separados entre Isentos e JCP.
+- **Ritual da Etapa 6 & Alerta `VP >90d` (`src/lib/portfolio/ritual-checklist.ts`):** nova coluna `checklist_state` (`jsonb`) em `user_settings`, Server Action `saveChecklistState` em `src/app/actions/asset-plan.ts`, card colapsável mensal/trimestral com reset automático na virada de período (`YYYY-MM` / `YYYY-Q#`) e badge `VP >90d` (`isVpStale90Days`) para ativos liberados na Trilha.
+- **Suíte de testes & CI (`.github/workflows/ci.yml`):** nova suíte `scripts/test-fiscal-and-events.ts` cobrindo Eventos Corporativos, IRPF/DARF, Proventos e Checklist, e pipeline automatizado no GitHub Actions validando os 4 scripts de teste, `npx tsc --noEmit`, `npm run lint` e `npm run build`.
+
+---
+
 ## [1.4.0] - 2026-12-17
 
 ### Adicionado
