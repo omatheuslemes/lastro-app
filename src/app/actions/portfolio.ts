@@ -5,10 +5,13 @@ import { revalidatePath } from "next/cache";
 import { syncMacroRates } from "@/lib/market/macro-service";
 import { lookupQuote, refreshQuotes } from "@/lib/market/quote-service";
 import { FX_USDBRL_SYMBOL, normalizeAssetSymbol } from "@/lib/market/symbols";
+import { reconstructPositionTimeline } from "@/lib/portfolio/corporate-events";
 import { getTodayIsoSaoPaulo, inferFixedIncomeType } from "@/lib/portfolio/types";
 import { createClient } from "@/lib/supabase/server";
 import type {
   AssetClass,
+  CorporateEvent,
+  CorporateEventType,
   FixedIncomeIndexer,
   FixedIncomeType,
   Transaction,
@@ -33,6 +36,7 @@ const VALID_ASSET_CLASSES = new Set<AssetClass>([
 ]);
 
 const VALID_TX_TYPES = new Set<TransactionType>(["buy", "sell"]);
+const VALID_CORPORATE_EVENT_TYPES = new Set<CorporateEventType>(["split", "inplit"]);
 const VALID_INDEXERS = new Set<FixedIncomeIndexer>(["cdi", "ipca", "prefixado", "selic"]);
 const VALID_FI_TYPES = new Set<FixedIncomeType>([
   "cdb",
@@ -156,7 +160,117 @@ function resolveTradedAtTimestamp(executedAt: string | null | undefined): string
 function revalidatePortfolioPages() {
   revalidatePath("/carteira");
   revalidatePath("/proventos");
+  revalidatePath("/configuracoes");
+  revalidatePath("/configuracoes/fiscal");
   revalidatePath("/");
+}
+
+async function recalculateVariableAssetWithEvents(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  userId: string,
+  assetId: string,
+): Promise<{ ok: boolean; error?: string; warning?: string }> {
+  const { data: asset, error: assetErr } = await supabase
+    .from("variable_assets")
+    .select("id, ticker, asset_class")
+    .eq("id", assetId)
+    .eq("user_id", userId)
+    .maybeSingle();
+
+  if (assetErr || !asset) {
+    return {
+      ok: false,
+      error: reportDbError(
+        "recalc-find-asset",
+        assetErr,
+        "Não foi possível localizar o ativo para recálculo.",
+      ),
+    };
+  }
+
+  const [txRes, evRes] = await Promise.all([
+    supabase
+      .from("transactions")
+      .select("id, type, quantity, unit_price, fees, executed_at, created_at")
+      .eq("asset_id", asset.id)
+      .eq("user_id", userId),
+    supabase
+      .from("corporate_events")
+      .select("id, event_type, ratio_from, ratio_to, event_date, created_at, notes")
+      .eq("user_id", userId)
+      .eq("ticker", asset.ticker)
+      .eq("asset_class", asset.asset_class),
+  ]);
+
+  if (txRes.error) {
+    return {
+      ok: false,
+      error: reportDbError(
+        "recalc-txs",
+        txRes.error,
+        "Não foi possível ler as movimentações para recálculo.",
+      ),
+    };
+  }
+
+  if (evRes.error) {
+    return {
+      ok: false,
+      error: reportDbError(
+        "recalc-events",
+        evRes.error,
+        "Não foi possível ler os eventos corporativos para recálculo.",
+      ),
+    };
+  }
+
+  const timeline = reconstructPositionTimeline(
+    (txRes.data ?? []) as Array<{
+      id: string;
+      type: TransactionType;
+      quantity: number;
+      unit_price: number;
+      fees: number;
+      executed_at: string;
+      created_at: string;
+    }>,
+    (evRes.data ?? []) as Array<{
+      id: string;
+      event_type: CorporateEventType;
+      ratio_from: number;
+      ratio_to: number;
+      event_date: string;
+      created_at: string;
+      notes: string | null;
+    }>,
+    { assetClass: asset.asset_class },
+  );
+
+  const { error: updateErr } = await supabase
+    .from("variable_assets")
+    .update({
+      quantity: timeline.quantity,
+      average_price: timeline.averagePrice,
+      total_invested: timeline.totalInvested,
+    })
+    .eq("id", asset.id)
+    .eq("user_id", userId);
+
+  if (updateErr) {
+    return {
+      ok: false,
+      error: reportDbError(
+        "recalc-update-asset",
+        updateErr,
+        "Não foi possível atualizar a posição recalculada.",
+      ),
+    };
+  }
+
+  return {
+    ok: true,
+    ...(timeline.fractionalWarning ? { warning: timeline.fractionalWarning } : {}),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -386,6 +500,9 @@ export async function recordVariableTransaction(
       };
     }
 
+    // Garante consistência caso existam eventos corporativos (split/inplit) cadastrados para o ticker.
+    const recalcResult = await recalculateVariableAssetWithEvents(supabase, user.id, assetId);
+
     // Atualiza cotação (com teto de tempo) se não foi buscada nos últimos 30s.
     // Falha externa de cotação nunca invalida o lançamento já persistido.
     await withTimeout(
@@ -426,7 +543,11 @@ export async function recordVariableTransaction(
     );
 
     revalidatePortfolioPages();
-    return { ok: true, data: { assetId, transactionId: txRow.id } };
+    return {
+      ok: true,
+      data: { assetId, transactionId: txRow.id },
+      ...(recalcResult.warning ? { warning: recalcResult.warning } : {}),
+    };
   } catch (e) {
     console.error("[portfolio:record-variable-transaction:unexpected]", e);
     return { ok: false, error: "Erro inesperado ao registrar movimentação." };
@@ -492,6 +613,8 @@ export async function deleteVariableTransaction(
         .delete()
         .eq("id", existingTx.asset_id)
         .eq("user_id", user.id);
+    } else {
+      await recalculateVariableAssetWithEvents(supabase, user.id, existingTx.asset_id);
     }
 
     revalidatePortfolioPages();
@@ -541,6 +664,257 @@ export async function getAssetTransactions(
     return { ok: true, data: (data ?? []) as Transaction[] };
   } catch {
     return { ok: false, error: "Erro ao buscar lançamentos do ativo." };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Eventos Corporativos (Desdobramento / Grupamento — Split e Inplit)
+// ---------------------------------------------------------------------------
+
+export interface ApplyCorporateEventInput {
+  ticker: string;
+  assetClass: AssetClass;
+  eventType: CorporateEventType;
+  ratioFrom: number;
+  ratioTo: number;
+  eventDate: string;
+  notes?: string | null;
+}
+
+export async function getAssetCorporateEvents(
+  ticker: string,
+  assetClass: AssetClass,
+): Promise<ActionResult<CorporateEvent[]>> {
+  try {
+    if (!VALID_ASSET_CLASSES.has(assetClass)) {
+      return { ok: false, error: "Classe de ativo inválida." };
+    }
+
+    let normalizedTicker: string;
+    try {
+      normalizedTicker = normalizeAssetSymbol(ticker, assetClass).ticker;
+    } catch {
+      normalizedTicker = ticker.trim().toUpperCase();
+    }
+
+    if (!normalizedTicker) {
+      return { ok: false, error: "Ticker inválido." };
+    }
+
+    const supabase = await createClient();
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
+
+    if (authError || !user) {
+      return { ok: false, error: "Sessão expirada. Faça login novamente." };
+    }
+
+    const { data, error } = await supabase
+      .from("corporate_events")
+      .select("id, user_id, ticker, asset_class, event_type, ratio_from, ratio_to, event_date, notes, created_at")
+      .eq("user_id", user.id)
+      .eq("ticker", normalizedTicker)
+      .eq("asset_class", assetClass)
+      .order("event_date", { ascending: false })
+      .order("created_at", { ascending: false });
+
+    if (error) {
+      return {
+        ok: false,
+        error: reportDbError(
+          "list-corporate-events",
+          error,
+          "Não foi possível carregar os eventos corporativos.",
+        ),
+      };
+    }
+
+    return { ok: true, data: (data ?? []) as CorporateEvent[] };
+  } catch {
+    return { ok: false, error: "Erro ao buscar eventos corporativos." };
+  }
+}
+
+export async function applyCorporateEvent(
+  input: ApplyCorporateEventInput,
+): Promise<ActionResult<CorporateEvent>> {
+  try {
+    if (!VALID_ASSET_CLASSES.has(input.assetClass)) {
+      return { ok: false, error: "Classe de ativo inválida." };
+    }
+    if (!VALID_CORPORATE_EVENT_TYPES.has(input.eventType)) {
+      return { ok: false, error: "Tipo de evento inválido." };
+    }
+    if (!isPositiveFinite(input.ratioFrom) || !isPositiveFinite(input.ratioTo)) {
+      return { ok: false, error: "Informe uma proporção válida maior que zero." };
+    }
+    if (input.ratioFrom === input.ratioTo) {
+      return { ok: false, error: "A proporção De e Para devem ser diferentes." };
+    }
+    if (input.eventType === "split" && input.ratioTo <= input.ratioFrom) {
+      return {
+        ok: false,
+        error: "No desdobramento (split), o valor Para deve ser maior que De (ex.: 1 → 10).",
+      };
+    }
+    if (input.eventType === "inplit" && input.ratioFrom <= input.ratioTo) {
+      return {
+        ok: false,
+        error: "No grupamento (inplit), o valor De deve ser maior que Para (ex.: 10 → 1).",
+      };
+    }
+
+    const eventDate = normalizeIsoDateOnly(input.eventDate);
+    if (!eventDate) {
+      return { ok: false, error: "Informe uma data válida para o evento." };
+    }
+
+    let normalizedTicker: string;
+    try {
+      normalizedTicker = normalizeAssetSymbol(input.ticker, input.assetClass).ticker;
+    } catch (e) {
+      return {
+        ok: false,
+        error: e instanceof Error ? e.message : "Ticker inválido.",
+      };
+    }
+
+    const supabase = await createClient();
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
+
+    if (authError || !user) {
+      return { ok: false, error: "Sessão expirada. Faça login novamente." };
+    }
+
+    const trimmedNotes = input.notes?.trim() ? input.notes.trim() : null;
+
+    const { data: inserted, error: insertError } = await supabase
+      .from("corporate_events")
+      .insert({
+        user_id: user.id,
+        ticker: normalizedTicker,
+        asset_class: input.assetClass,
+        event_type: input.eventType,
+        ratio_from: input.ratioFrom,
+        ratio_to: input.ratioTo,
+        event_date: eventDate,
+        notes: trimmedNotes,
+      })
+      .select("id, user_id, ticker, asset_class, event_type, ratio_from, ratio_to, event_date, notes, created_at")
+      .single();
+
+    if (insertError || !inserted) {
+      return {
+        ok: false,
+        error: reportDbError(
+          "insert-corporate-event",
+          insertError,
+          "Não foi possível registrar o evento corporativo.",
+        ),
+      };
+    }
+
+    const { data: matchedAssets } = await supabase
+      .from("variable_assets")
+      .select("id")
+      .eq("user_id", user.id)
+      .eq("ticker", normalizedTicker)
+      .eq("asset_class", input.assetClass)
+      .limit(5);
+
+    let warning: string | undefined;
+    for (const row of matchedAssets ?? []) {
+      const recalc = await recalculateVariableAssetWithEvents(supabase, user.id, row.id);
+      if (!recalc.ok) {
+        return { ok: false, error: recalc.error };
+      }
+      if (recalc.warning) {
+        warning = recalc.warning;
+      }
+    }
+
+    revalidatePortfolioPages();
+    return {
+      ok: true,
+      data: inserted as CorporateEvent,
+      ...(warning ? { warning } : {}),
+    };
+  } catch (e) {
+    console.error("[portfolio:apply-corporate-event:unexpected]", e);
+    return { ok: false, error: "Erro inesperado ao aplicar evento corporativo." };
+  }
+}
+
+export async function deleteCorporateEvent(id: string): Promise<ActionResult> {
+  try {
+    const trimmedId = typeof id === "string" ? id.trim() : "";
+    if (!trimmedId) {
+      return { ok: false, error: "Identificador de evento inválido." };
+    }
+
+    const supabase = await createClient();
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
+
+    if (authError || !user) {
+      return { ok: false, error: "Sessão expirada. Faça login novamente." };
+    }
+
+    const { data: existingEvent, error: findErr } = await supabase
+      .from("corporate_events")
+      .select("id, ticker, asset_class")
+      .eq("id", trimmedId)
+      .eq("user_id", user.id)
+      .maybeSingle();
+
+    if (findErr || !existingEvent) {
+      return { ok: false, error: "Evento corporativo não encontrado." };
+    }
+
+    const { error: deleteErr } = await supabase
+      .from("corporate_events")
+      .delete()
+      .eq("id", trimmedId)
+      .eq("user_id", user.id);
+
+    if (deleteErr) {
+      return {
+        ok: false,
+        error: reportDbError(
+          "delete-corporate-event",
+          deleteErr,
+          "Não foi possível excluir o evento corporativo.",
+        ),
+      };
+    }
+
+    const { data: matchedAssets } = await supabase
+      .from("variable_assets")
+      .select("id")
+      .eq("user_id", user.id)
+      .eq("ticker", existingEvent.ticker)
+      .eq("asset_class", existingEvent.asset_class)
+      .limit(5);
+
+    for (const row of matchedAssets ?? []) {
+      const recalc = await recalculateVariableAssetWithEvents(supabase, user.id, row.id);
+      if (!recalc.ok) {
+        return { ok: false, error: recalc.error };
+      }
+    }
+
+    revalidatePortfolioPages();
+    return { ok: true };
+  } catch (e) {
+    console.error("[portfolio:delete-corporate-event:unexpected]", e);
+    return { ok: false, error: "Erro inesperado ao excluir evento corporativo." };
   }
 }
 

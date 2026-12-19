@@ -8,9 +8,12 @@ import {
   FII_100K_DEFAULTS,
   FII_100K_PRESET,
 } from "@/lib/portfolio/asset-plan";
+import { normalizeChecklistState } from "@/lib/portfolio/ritual-checklist";
+import { getTodayIsoSaoPaulo } from "@/lib/portfolio/types";
 import { createClient } from "@/lib/supabase/server";
 import type {
   AssetClass,
+  ChecklistState,
   PlanItemStatus,
   PlanMacroGroup,
   PortfolioPlanItem,
@@ -523,5 +526,55 @@ export async function togglePlanItemStatus(
   } catch (err) {
     console.error("[asset-plan:toggle-status:unexpected]", err);
     return { ok: false, error: "Erro inesperado ao atualizar status do ativo." };
+  }
+}
+
+export async function saveChecklistState(
+  state: ChecklistState,
+): Promise<ActionResult<ChecklistState>> {
+  try {
+    const supabase = await createClient();
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
+
+    if (authError || !user) {
+      return { ok: false, error: "Sessão expirada. Faça login novamente." };
+    }
+
+    const todayIso = getTodayIsoSaoPaulo();
+    const normalized = normalizeChecklistState(state, todayIso);
+    const persisted: ChecklistState = {
+      ...normalized,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const { error } = await supabase
+      .from("user_settings")
+      .upsert(
+        {
+          user_id: user.id,
+          checklist_state: persisted,
+        },
+        { onConflict: "user_id" },
+      );
+
+    if (error) {
+      console.error("[asset-plan:save-checklist]", {
+        code: error.code ?? null,
+        message: error.message ?? null,
+      });
+      return {
+        ok: false,
+        error: "Não foi possível salvar o progresso do ritual.",
+      };
+    }
+
+    revalidatePath("/carteira");
+    return { ok: true, data: persisted };
+  } catch (err) {
+    console.error("[asset-plan:save-checklist:unexpected]", err);
+    return { ok: false, error: "Erro inesperado ao salvar checklist." };
   }
 }

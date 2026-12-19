@@ -1,12 +1,24 @@
 "use client";
 
-import { ArrowDownLeft, ArrowUpRight, Loader2, Minus, Plus, Trash2 } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowDownLeft,
+  ArrowLeftRight,
+  ArrowUpRight,
+  Loader2,
+  Minus,
+  Plus,
+  Trash2,
+} from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import {
+  applyCorporateEvent,
+  deleteCorporateEvent,
   deleteVariableTransaction,
+  getAssetCorporateEvents,
   getAssetTransactions,
 } from "@/app/actions/portfolio";
 import { Badge } from "@/components/ui/badge";
@@ -18,17 +30,27 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Money, Percent } from "@/components/ui-lastro/money";
 import { formatQuantity } from "@/lib/format";
+import { previewCorporateEvent } from "@/lib/portfolio/corporate-events";
 import {
   ASSET_CLASS_META,
   formatIsoDateBR,
+  getTodayIsoSaoPaulo,
+  parseLocaleDecimal,
   type VariableAssetPosition,
 } from "@/lib/portfolio/types";
 import { cn } from "@/lib/utils";
-import type { Transaction, TransactionType } from "@/types/database";
+import type {
+  CorporateEvent,
+  CorporateEventType,
+  Transaction,
+  TransactionType,
+} from "@/types/database";
 
 export function AssetDetailDialog({
   asset,
@@ -73,19 +95,41 @@ function AssetDetailDialogBody({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
+  // Eventos corporativos (split / inplit)
+  const [events, setEvents] = useState<CorporateEvent[]>([]);
+  const [isEventFormOpen, setIsEventFormOpen] = useState(false);
+  const [eventType, setEventType] = useState<CorporateEventType>("split");
+  const [ratioFromRaw, setRatioFromRaw] = useState("1");
+  const [ratioToRaw, setRatioToRaw] = useState("10");
+  const [eventDate, setEventDate] = useState(() => getTodayIsoSaoPaulo());
+  const [eventNotes, setEventNotes] = useState("");
+  const [eventError, setEventError] = useState<string | null>(null);
+  const [isApplyingEvent, setIsApplyingEvent] = useState(false);
+  const [confirmDeleteEventId, setConfirmDeleteEventId] = useState<string | null>(null);
+  const [deletingEventId, setDeletingEventId] = useState<string | null>(null);
+
   useEffect(() => {
     let cancelled = false;
 
-    getAssetTransactions(asset.id)
-      .then((res) => {
+    Promise.all([
+      getAssetTransactions(asset.id),
+      getAssetCorporateEvents(asset.ticker, asset.assetClass),
+    ])
+      .then(([txRes, evRes]) => {
         if (cancelled) return;
-        if (!res.ok) {
-          setTxError(res.error ?? "Não foi possível carregar os lançamentos.");
+        if (!txRes.ok) {
+          setTxError(txRes.error ?? "Não foi possível carregar os lançamentos.");
           setTransactions([]);
-          return;
+        } else {
+          setTxError(null);
+          setTransactions(txRes.data ?? []);
         }
-        setTxError(null);
-        setTransactions(res.data ?? []);
+
+        if (evRes.ok) {
+          setEvents(evRes.data ?? []);
+        } else {
+          setEvents([]);
+        }
       })
       .catch(() => {
         if (cancelled) return;
@@ -101,7 +145,124 @@ function AssetDetailDialogBody({
     return () => {
       cancelled = true;
     };
-  }, [asset.id]);
+  }, [asset.id, asset.ticker, asset.assetClass]);
+
+  const parsedRatioFrom = parseLocaleDecimal(ratioFromRaw);
+  const parsedRatioTo = parseLocaleDecimal(ratioToRaw);
+
+  const eventPreview = useMemo(
+    () =>
+      previewCorporateEvent({
+        currentQuantity: asset.quantity,
+        currentAveragePrice: asset.averagePrice,
+        ratioFrom: Number.isFinite(parsedRatioFrom) ? parsedRatioFrom : 0,
+        ratioTo: Number.isFinite(parsedRatioTo) ? parsedRatioTo : 0,
+        assetClass: asset.assetClass,
+      }),
+    [asset.quantity, asset.averagePrice, asset.assetClass, parsedRatioFrom, parsedRatioTo],
+  );
+
+  function handleEventTypeChange(nextType: CorporateEventType) {
+    setEventType(nextType);
+    setEventError(null);
+    if (nextType === "split") {
+      setRatioFromRaw("1");
+      setRatioToRaw("10");
+    } else {
+      setRatioFromRaw("10");
+      setRatioToRaw("1");
+    }
+  }
+
+  async function handleApplyCorporateEvent(e: React.FormEvent) {
+    e.preventDefault();
+    if (isApplyingEvent) return;
+    setEventError(null);
+
+    if (!Number.isFinite(parsedRatioFrom) || parsedRatioFrom <= 0) {
+      setEventError("Informe um valor De maior que zero.");
+      return;
+    }
+    if (!Number.isFinite(parsedRatioTo) || parsedRatioTo <= 0) {
+      setEventError("Informe um valor Para maior que zero.");
+      return;
+    }
+    if (parsedRatioFrom === parsedRatioTo) {
+      setEventError("Os valores De e Para devem ser diferentes.");
+      return;
+    }
+    if (eventType === "split" && parsedRatioTo <= parsedRatioFrom) {
+      setEventError("No desdobramento, Para deve ser maior que De (ex.: 1 → 10).");
+      return;
+    }
+    if (eventType === "inplit" && parsedRatioFrom <= parsedRatioTo) {
+      setEventError("No grupamento, De deve ser maior que Para (ex.: 10 → 1).");
+      return;
+    }
+    if (!eventDate.trim()) {
+      setEventError("Informe a data do evento.");
+      return;
+    }
+
+    setIsApplyingEvent(true);
+    try {
+      const res = await applyCorporateEvent({
+        ticker: asset.ticker,
+        assetClass: asset.assetClass,
+        eventType,
+        ratioFrom: parsedRatioFrom,
+        ratioTo: parsedRatioTo,
+        eventDate,
+        notes: eventNotes.trim() || null,
+      });
+
+      if (!res.ok || !res.data) {
+        setEventError(res.error ?? "Não foi possível aplicar o evento.");
+        return;
+      }
+
+      setEvents((prev) =>
+        [res.data!, ...prev].sort((a, b) =>
+          b.event_date.localeCompare(a.event_date),
+        ),
+      );
+      setIsEventFormOpen(false);
+      setEventNotes("");
+      toast.success(
+        eventType === "split"
+          ? "Desdobramento aplicado. Posição recalculada."
+          : "Grupamento aplicado. Posição recalculada.",
+      );
+      if (res.warning) {
+        toast.warning(res.warning);
+      }
+      router.refresh();
+    } catch {
+      setEventError("Erro inesperado ao aplicar o evento.");
+    } finally {
+      setIsApplyingEvent(false);
+    }
+  }
+
+  async function handleDeleteCorporateEvent(eventId: string) {
+    if (deletingEventId) return;
+    setDeletingEventId(eventId);
+    try {
+      const res = await deleteCorporateEvent(eventId);
+      if (!res.ok) {
+        toast.error(res.error ?? "Não foi possível excluir o evento.");
+        return;
+      }
+      setEvents((prev) => prev.filter((ev) => ev.id !== eventId));
+      setConfirmDeleteEventId(null);
+      toast.success("Evento removido. Posição e PM recalculados.");
+      router.refresh();
+    } catch {
+      toast.error("Erro inesperado ao excluir evento.");
+    } finally {
+      setDeletingEventId(null);
+    }
+  }
 
   async function handleDeleteTransaction(txId: string) {
     if (deletingId) return;
@@ -213,24 +374,304 @@ function AssetDetailDialogBody({
       </div>
 
       {/* Ações rápidas */}
-      <div className="grid w-full min-w-0 grid-cols-2 gap-2">
+      <div className="space-y-2">
+        <div className="grid w-full min-w-0 grid-cols-2 gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            className="min-w-0"
+            onClick={() => onQuickTrade(asset, "buy")}
+          >
+            <Plus className="size-4 shrink-0" /> Comprar
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            className="min-w-0"
+            onClick={() => onQuickTrade(asset, "sell")}
+          >
+            <Minus className="size-4 shrink-0" /> Vender
+          </Button>
+        </div>
+
         <Button
           type="button"
-          variant="outline"
-          className="min-w-0"
-          onClick={() => onQuickTrade(asset, "buy")}
+          variant="ghost"
+          size="sm"
+          onClick={() => {
+            setIsEventFormOpen((prev) => !prev);
+            setEventError(null);
+          }}
+          className="h-8 w-full justify-center gap-1.5 border border-dashed text-xs text-muted-foreground hover:text-foreground"
         >
-          <Plus className="size-4 shrink-0" /> Comprar
+          <ArrowLeftRight className="size-3.5 shrink-0" />
+          Desdobramento / Grupamento
         </Button>
-        <Button
-          type="button"
-          variant="outline"
-          className="min-w-0"
-          onClick={() => onQuickTrade(asset, "sell")}
-        >
-          <Minus className="size-4 shrink-0" /> Vender
-        </Button>
+
+        {isEventFormOpen && (
+          <form
+            onSubmit={handleApplyCorporateEvent}
+            className="w-full min-w-0 space-y-3 overflow-hidden rounded-lg border bg-muted/20 p-3 text-xs"
+          >
+            <div className="grid w-full min-w-0 grid-cols-2 rounded-md border bg-muted p-0.5">
+              {(
+                [
+                  { key: "split", label: "Desdobramento" },
+                  { key: "inplit", label: "Grupamento" },
+                ] as const
+              ).map((option) => {
+                const selected = eventType === option.key;
+                return (
+                  <button
+                    key={option.key}
+                    type="button"
+                    onClick={() => handleEventTypeChange(option.key)}
+                    className={cn(
+                      "h-8 min-w-0 truncate rounded px-2 text-xs font-medium transition-colors",
+                      selected
+                        ? "border border-border bg-card text-foreground"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    {option.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="grid w-full min-w-0 grid-cols-3 gap-2">
+              <div className="min-w-0 space-y-1">
+                <Label htmlFor="corp-ev-from" className="text-[11px] text-muted-foreground">
+                  De
+                </Label>
+                <Input
+                  id="corp-ev-from"
+                  type="text"
+                  inputMode="decimal"
+                  value={ratioFromRaw}
+                  onChange={(e) => setRatioFromRaw(e.target.value)}
+                  placeholder={eventType === "split" ? "1" : "10"}
+                  className="h-9 text-base font-numeric sm:text-sm"
+                />
+              </div>
+
+              <div className="min-w-0 space-y-1">
+                <Label htmlFor="corp-ev-to" className="text-[11px] text-muted-foreground">
+                  Para
+                </Label>
+                <Input
+                  id="corp-ev-to"
+                  type="text"
+                  inputMode="decimal"
+                  value={ratioToRaw}
+                  onChange={(e) => setRatioToRaw(e.target.value)}
+                  placeholder={eventType === "split" ? "10" : "1"}
+                  className="h-9 text-base font-numeric sm:text-sm"
+                />
+              </div>
+
+              <div className="min-w-0 space-y-1">
+                <Label htmlFor="corp-ev-date" className="text-[11px] text-muted-foreground">
+                  Data
+                </Label>
+                <Input
+                  id="corp-ev-date"
+                  type="date"
+                  value={eventDate}
+                  onChange={(e) => setEventDate(e.target.value)}
+                  className="h-9 px-2 text-base font-numeric sm:text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="min-w-0 space-y-1">
+              <Label htmlFor="corp-ev-notes" className="text-[11px] text-muted-foreground">
+                Observação (opcional)
+              </Label>
+              <Input
+                id="corp-ev-notes"
+                value={eventNotes}
+                onChange={(e) => setEventNotes(e.target.value)}
+                placeholder={
+                  eventType === "split"
+                    ? "Ex.: Split 1:10 aprovado em AGE"
+                    : "Ex.: Grupamento 10:1"
+                }
+                className="h-9 text-base sm:text-sm"
+              />
+            </div>
+
+            {/* Prévia instantânea */}
+            {eventPreview.valid && (
+              <div className="space-y-1.5 rounded-md border bg-card px-2.5 py-2 text-[11px]">
+                <p className="font-medium text-foreground">
+                  Prévia ({eventType === "split" ? "Desdobramento" : "Grupamento"}{" "}
+                  <span className="font-numeric">
+                    {formatQuantity(parsedRatioFrom)} → {formatQuantity(parsedRatioTo)}
+                  </span>
+                  )
+                </p>
+                <div className="grid grid-cols-1 gap-1 text-muted-foreground sm:grid-cols-2 font-numeric">
+                  <p className="truncate">
+                    Qtd:{" "}
+                    <span className="text-foreground">
+                      {formatQuantity(eventPreview.quantityBefore)}
+                    </span>{" "}
+                    →{" "}
+                    <span className="font-semibold text-foreground">
+                      {formatQuantity(eventPreview.quantityAfter)}
+                    </span>
+                  </p>
+                  <p className="truncate">
+                    PM:{" "}
+                    <Money value={eventPreview.averagePriceBefore} currency={asset.currency} />{" "}
+                    →{" "}
+                    <Money
+                      value={eventPreview.averagePriceAfter}
+                      currency={asset.currency}
+                      className="font-semibold text-foreground"
+                    />
+                  </p>
+                </div>
+                <p className="text-muted-foreground">
+                  Custo total:{" "}
+                  <Money
+                    value={eventPreview.totalInvested}
+                    currency={asset.currency}
+                    className="font-medium text-foreground"
+                  />{" "}
+                  (inalterado)
+                </p>
+
+                {eventPreview.fractionalWarning && (
+                  <p className="flex items-start gap-1.5 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-[11px] text-amber-800 dark:text-amber-300">
+                    <AlertTriangle className="mt-0.5 size-3 shrink-0" />
+                    <span className="min-w-0 break-words">
+                      {eventPreview.fractionalWarning}
+                    </span>
+                  </p>
+                )}
+              </div>
+            )}
+
+            {eventError && (
+              <p className="rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-[11px] text-destructive">
+                {eventError}
+              </p>
+            )}
+
+            <div className="flex items-center justify-end gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                disabled={isApplyingEvent}
+                onClick={() => {
+                  setIsEventFormOpen(false);
+                  setEventError(null);
+                }}
+              >
+                Cancelar
+              </Button>
+              <Button
+                type="submit"
+                size="xs"
+                disabled={isApplyingEvent}
+              >
+                {isApplyingEvent && <Loader2 className="size-3 animate-spin" />}
+                Aplicar evento
+              </Button>
+            </div>
+          </form>
+        )}
       </div>
+
+      {/* Lista compacta de eventos corporativos aplicados */}
+      {events.length > 0 && (
+        <>
+          <Separator />
+          <div className="w-full min-w-0 space-y-2">
+            <div className="flex min-w-0 items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold tracking-tight uppercase text-muted-foreground">
+                Eventos Corporativos
+              </h3>
+              <span className="text-xs text-muted-foreground font-numeric">
+                {events.length}
+              </span>
+            </div>
+
+            <div className="w-full min-w-0 divide-y rounded-lg border">
+              {events.map((ev) => {
+                const isSplit = ev.event_type === "split";
+                const isConfirming = confirmDeleteEventId === ev.id;
+                const isDeleting = deletingEventId === ev.id;
+
+                return (
+                  <div key={ev.id} className="min-w-0 px-3 py-2 text-xs">
+                    <div className="flex min-w-0 items-center justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate font-medium">
+                          {isSplit ? "Desdobramento" : "Grupamento"} ·{" "}
+                          <span className="font-numeric">
+                            {formatQuantity(Number(ev.ratio_from))} →{" "}
+                            {formatQuantity(Number(ev.ratio_to))}
+                          </span>
+                        </p>
+                        <p className="truncate text-[11px] text-muted-foreground font-numeric">
+                          {formatIsoDateBR(ev.event_date)}
+                          {ev.notes ? ` · ${ev.notes}` : ""}
+                        </p>
+                      </div>
+
+                      {!isConfirming && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-xs"
+                          aria-label="Excluir evento corporativo"
+                          onClick={() => setConfirmDeleteEventId(ev.id)}
+                          className="shrink-0 text-muted-foreground hover:text-destructive"
+                        >
+                          <Trash2 className="size-3.5" />
+                        </Button>
+                      )}
+                    </div>
+
+                    {isConfirming && (
+                      <div className="mt-2 flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-2.5 py-1.5">
+                        <span className="text-[11px] text-destructive">
+                          Reverter evento e recalcular PM?
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="xs"
+                            disabled={isDeleting}
+                            onClick={() => setConfirmDeleteEventId(null)}
+                          >
+                            Cancelar
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="destructive"
+                            size="xs"
+                            disabled={isDeleting}
+                            onClick={() => void handleDeleteCorporateEvent(ev.id)}
+                          >
+                            {isDeleting && <Loader2 className="size-3 animate-spin" />}
+                            Confirmar
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </>
+      )}
 
       <Separator />
 

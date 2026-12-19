@@ -189,6 +189,7 @@ export type AssetPlanItemInput = Pick<
 > & {
   id?: string;
   notes?: string | null;
+  updated_at?: string | null;
 };
 
 export interface OwnedAssetSummary {
@@ -228,6 +229,7 @@ export interface EvaluatedPlanItem {
   max_pvp: number | null;
   status: PlanItemStatus;
   notes: string | null;
+  updated_at: string | null;
   unlocked: boolean;
   currentQty: number;
   currentValueBrl: number;
@@ -484,6 +486,7 @@ export function evaluateAssetPlan(
     max_pvp: number | null;
     status: PlanItemStatus;
     notes: string | null;
+    updated_at: string | null;
     unlocked: boolean;
     currentQty: number;
     currentValueBrl: number;
@@ -533,6 +536,7 @@ export function evaluateAssetPlan(
       max_pvp: maxPvp,
       status: item.status,
       notes: item.notes ?? null,
+      updated_at: item.updated_at ?? null,
       unlocked,
       currentQty,
       currentValueBrl,

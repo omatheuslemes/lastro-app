@@ -40,6 +40,16 @@ export type QuoteProvider = "yahoo" | "binance" | "coingecko" | "awesomeapi";
 
 export type TransactionType = "buy" | "sell";
 
+export type CorporateEventType = "split" | "inplit";
+
+export interface ChecklistState {
+  monthlyPeriod?: string;
+  monthlyCompleted?: string[];
+  quarterlyPeriod?: string;
+  quarterlyCompleted?: string[];
+  updatedAt?: string;
+}
+
 export type FixedIncomeType =
   | "cdb"
   | "lci"
@@ -111,6 +121,7 @@ export interface UserSettings {
   patrimony_goal_brl: number | null;
   monthly_contribution_brl: number | null;
   cash_carryover_brl: number;
+  checklist_state: ChecklistState | Record<string, unknown>;
   created_at: string;
   updated_at: string;
 }
@@ -163,6 +174,20 @@ export interface Transaction {
   unit_price: number;
   fees: number;
   executed_at: string;
+  notes: string | null;
+  created_at: string;
+}
+
+/** Eventos corporativos de renda variável (desdobramento / grupamento). */
+export interface CorporateEvent {
+  id: string;
+  user_id: string;
+  ticker: string;
+  asset_class: AssetClass;
+  event_type: CorporateEventType;
+  ratio_from: number;
+  ratio_to: number;
+  event_date: string;
   notes: string | null;
   created_at: string;
 }
@@ -252,7 +277,7 @@ export interface Database {
       macro_rates_cache: TableDef<MacroRatesCache>;
       user_settings: TableDef<
         UserSettings,
-        "theme" | "hide_balances" | "strategy_mode" | "cash_carryover_brl"
+        "theme" | "hide_balances" | "strategy_mode" | "cash_carryover_brl" | "checklist_state"
       >;
       portfolio_plan_items: TableDef<
         PortfolioPlanItem,
@@ -263,6 +288,7 @@ export interface Database {
         "currency" | "quantity" | "average_price" | "total_invested"
       >;
       transactions: TableDef<Transaction, "fees" | "executed_at">;
+      corporate_events: TableDef<CorporateEvent>;
       fixed_income_assets: TableDef<
         FixedIncomeAsset,
         "status" | "is_tax_exempt" | "is_emergency_fund"

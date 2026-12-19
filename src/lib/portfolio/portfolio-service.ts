@@ -13,6 +13,11 @@ import {
   resolveMatchingPresetId,
 } from "@/lib/portfolio/allocation-targets";
 import {
+  type NormalizedChecklistState,
+  normalizeChecklistState,
+} from "@/lib/portfolio/ritual-checklist";
+import { calculateMonthBrazilStockSalesBrl } from "@/lib/fiscal/irpf-engine";
+import {
   ASSET_CLASS_META,
   getTodayIsoSaoPaulo,
   inferFixedIncomeType,
@@ -28,6 +33,7 @@ import type {
   AllocationPresetId,
   AssetClass,
   BcbSeriesCode,
+  ChecklistState,
   FixedIncomeAsset,
   MacroRatesCache,
   PortfolioPlanItem,
@@ -579,16 +585,18 @@ export interface UserAllocationSettings {
   patrimonyGoalBrl: number | null;
   monthlyContributionBrl: number | null;
   cashCarryoverBrl: number;
+  checklistState: NormalizedChecklistState;
 }
 
 export async function getUserAllocationSettings(
   userId: string,
 ): Promise<UserAllocationSettings> {
+  const todayIso = getTodayIsoSaoPaulo();
   const supabase = await createClient();
   const { data, error } = await supabase
     .from("user_settings")
     .select(
-      "allocation_preset, allocation_targets, strategy_mode, patrimony_goal_brl, monthly_contribution_brl, cash_carryover_brl",
+      "allocation_preset, allocation_targets, strategy_mode, patrimony_goal_brl, monthly_contribution_brl, cash_carryover_brl, checklist_state",
     )
     .eq("user_id", userId)
     .limit(1);
@@ -601,6 +609,7 @@ export async function getUserAllocationSettings(
       patrimonyGoalBrl: null,
       monthlyContributionBrl: null,
       cashCarryoverBrl: 0,
+      checklistState: normalizeChecklistState(null, todayIso),
     };
   }
 
@@ -616,6 +625,11 @@ export async function getUserAllocationSettings(
 
   const rawCarryover = safeFinite(row.cash_carryover_brl, 0);
   const cashCarryoverBrl = rawCarryover >= 0 ? rawCarryover : 0;
+
+  const checklistState = normalizeChecklistState(
+    row.checklist_state as ChecklistState | Record<string, unknown> | null | undefined,
+    todayIso,
+  );
 
   const targets = parseStoredAllocationTargets(
     row.allocation_targets as Record<string, number> | null | undefined,
@@ -640,6 +654,7 @@ export async function getUserAllocationSettings(
     patrimonyGoalBrl,
     monthlyContributionBrl,
     cashCarryoverBrl,
+    checklistState,
   };
 }
 
@@ -853,4 +868,46 @@ export async function getCurrentMonthConfirmedDividendsBrl(
   }
 
   return Math.round(total * 100) / 100;
+}
+
+export async function getCurrentMonthBrazilStockSalesBrl(
+  userId: string,
+): Promise<number> {
+  const supabase = await createClient();
+  const todayIso = getTodayIsoSaoPaulo();
+  const currentMonth = todayIso.slice(0, 7);
+
+  const { data: stockAssets, error: assetErr } = await supabase
+    .from("variable_assets")
+    .select("id")
+    .eq("user_id", userId)
+    .eq("asset_class", "acao_br");
+
+  if (assetErr || !Array.isArray(stockAssets) || stockAssets.length === 0) {
+    return 0;
+  }
+
+  const assetIds = stockAssets.map((a) => a.id);
+  const { data: sellRows, error: txErr } = await supabase
+    .from("transactions")
+    .select("type, quantity, unit_price, executed_at")
+    .eq("user_id", userId)
+    .eq("type", "sell")
+    .in("asset_id", assetIds)
+    .gte("executed_at", `${currentMonth}-01T00:00:00.000Z`);
+
+  if (txErr || !Array.isArray(sellRows) || sellRows.length === 0) {
+    return 0;
+  }
+
+  return calculateMonthBrazilStockSalesBrl(
+    sellRows.map((row) => ({
+      asset_class: "acao_br" as const,
+      type: row.type,
+      quantity: safeFinite(row.quantity, 0),
+      unit_price: safeFinite(row.unit_price, 0),
+      executed_at: row.executed_at,
+    })),
+    currentMonth,
+  );
 }

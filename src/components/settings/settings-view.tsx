@@ -1,6 +1,15 @@
 "use client";
 
-import { Check, Download, Loader2, LogOut, RefreshCw } from "lucide-react";
+import {
+  Check,
+  ChevronRight,
+  Download,
+  FileText,
+  Loader2,
+  LogOut,
+  RefreshCw,
+} from "lucide-react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, useSyncExternalStore } from "react";
 import { toast } from "sonner";
@@ -366,6 +375,28 @@ export function SettingsView({
               })}
             </div>
           </div>
+        </Card>
+      </Section>
+
+      <Section title="Fiscal & IRPF" description="Conferência anual para declaração e radar de DARF.">
+        <Card className="gap-0 overflow-hidden py-0">
+          <Link
+            href="/configuracoes/fiscal"
+            className="flex min-w-0 items-center justify-between gap-3 px-4 py-4 transition-colors hover:bg-muted/30 md:px-5"
+          >
+            <div className="flex min-w-0 items-start gap-3">
+              <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border bg-muted/30">
+                <FileText className="size-4 text-foreground" />
+              </span>
+              <div className="min-w-0">
+                <p className="text-sm font-medium">Resumo Fiscal & IRPF (31/12)</p>
+                <p className="mt-0.5 text-sm text-muted-foreground">
+                  Posição em 31/12 para Bens e Direitos, vendas mensais, DARF estimado e proventos do ano.
+                </p>
+              </div>
+            </div>
+            <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+          </Link>
         </Card>
       </Section>
 

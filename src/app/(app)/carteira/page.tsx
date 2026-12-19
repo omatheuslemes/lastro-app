@@ -6,12 +6,14 @@ import {
   PortfolioView,
 } from "@/components/portfolio/portfolio-view";
 import {
+  getCurrentMonthBrazilStockSalesBrl,
   getCurrentMonthConfirmedDividendsBrl,
   getPortfolioPlanData,
   getPortfolioSnapshot,
   getUserAllocationSettings,
 } from "@/lib/portfolio/portfolio-service";
 import {
+  getTodayIsoSaoPaulo,
   PORTFOLIO_CLASS_ORDER,
   type PortfolioClassKey,
 } from "@/lib/portfolio/types";
@@ -35,14 +37,17 @@ export default async function CarteiraPage({
     allocationSettings,
     assetPlanData,
     monthConfirmedDividendsBrl,
+    currentMonthBrazilStockSalesBrl,
     resolvedParams,
   ] = await Promise.all([
     getPortfolioSnapshot(user.id),
     getUserAllocationSettings(user.id),
     getPortfolioPlanData(user.id),
     getCurrentMonthConfirmedDividendsBrl(user.id),
+    getCurrentMonthBrazilStockSalesBrl(user.id),
     searchParams,
   ]);
+  const todayIso = getTodayIsoSaoPaulo();
 
   const rawClass = Array.isArray(resolvedParams.classe)
     ? resolvedParams.classe[0]
@@ -77,6 +82,9 @@ export default async function CarteiraPage({
         cashCarryoverBrl={allocationSettings.cashCarryoverBrl}
         monthConfirmedDividendsBrl={monthConfirmedDividendsBrl}
         lastPlanQuoteUpdateAt={assetPlanData.lastPlanQuoteUpdateAt}
+        initialChecklistState={allocationSettings.checklistState}
+        currentMonthBrazilStockSalesBrl={currentMonthBrazilStockSalesBrl}
+        todayIso={todayIso}
       />
     </>
   );

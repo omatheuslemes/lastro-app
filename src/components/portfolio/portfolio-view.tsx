@@ -2,10 +2,12 @@
 
 import {
   AlertCircle,
+  AlertTriangle,
   Briefcase,
   ChevronRight,
   Plus,
 } from "lucide-react";
+import Link from "next/link";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 
@@ -30,6 +32,7 @@ import { Money, Percent } from "@/components/ui-lastro/money";
 import { formatBRL, formatPercent, formatQuantity } from "@/lib/format";
 import type { AllocationTargetsMap } from "@/lib/portfolio/allocation-targets";
 import type { PlanQuoteEntry } from "@/lib/portfolio/portfolio-service";
+import type { NormalizedChecklistState } from "@/lib/portfolio/ritual-checklist";
 import type {
   FixedIncomePosition,
   PortfolioClassKey,
@@ -61,6 +64,9 @@ export function PortfolioView({
   cashCarryoverBrl = 0,
   monthConfirmedDividendsBrl = 0,
   lastPlanQuoteUpdateAt = null,
+  initialChecklistState,
+  currentMonthBrazilStockSalesBrl = 0,
+  todayIso,
 }: {
   snapshot: PortfolioSnapshot;
   initialFilter?: "all" | PortfolioClassKey;
@@ -75,6 +81,9 @@ export function PortfolioView({
   cashCarryoverBrl?: number;
   monthConfirmedDividendsBrl?: number;
   lastPlanQuoteUpdateAt?: string | null;
+  initialChecklistState?: NormalizedChecklistState;
+  currentMonthBrazilStockSalesBrl?: number;
+  todayIso?: string;
 }) {
   const [activeTab, setActiveTab] = useState<PortfolioSectionTab>(initialTab);
   const [strategyMode, setStrategyMode] =
@@ -280,6 +289,32 @@ export function PortfolioView({
         </div>
       )}
 
+      {/* Aviso preventivo da faixa de isenção de R$ 20k em Ações BR */}
+      {currentMonthBrazilStockSalesBrl > 15_000 && (
+        <div className="flex min-w-0 flex-col gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-800 sm:flex-row sm:items-center sm:justify-between dark:text-amber-300">
+          <div className="flex min-w-0 items-start gap-2">
+            <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+            <span className="min-w-0 break-words">
+              Vendas de Ações BR neste mês:{" "}
+              <Money
+                value={currentMonthBrazilStockSalesBrl}
+                className="font-semibold text-foreground"
+              />
+              .{" "}
+              {currentMonthBrazilStockSalesBrl > 20_000
+                ? "Acima do limite mensal de isenção de R$ 20.000 (alíquota de 15% sobre lucro líquido)."
+                : "Atenção ao limite mensal de isenção de R$ 20.000."}
+            </span>
+          </div>
+          <Link
+            href="/configuracoes/fiscal"
+            className="shrink-0 font-medium underline underline-offset-2 hover:opacity-80"
+          >
+            Ver Radar DARF
+          </Link>
+        </div>
+      )}
+
       {/* Seletor segmentado interno: Posições | Metas & Aporte */}
       <div
         role="tablist"
@@ -359,6 +394,8 @@ export function PortfolioView({
               monthlyContributionBrl={monthlyContributionBrl}
               cashCarryoverBrl={cashCarryoverBrl}
               monthConfirmedDividendsBrl={monthConfirmedDividendsBrl}
+              initialChecklistState={initialChecklistState}
+              todayIso={todayIso}
               onLaunchOrder={handleLaunchOrder}
             />
           ) : (

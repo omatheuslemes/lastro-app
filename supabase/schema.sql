@@ -109,6 +109,7 @@ CREATE TABLE IF NOT EXISTS public.user_settings (
   patrimony_goal_brl       numeric CHECK (patrimony_goal_brl IS NULL OR patrimony_goal_brl > 0),
   monthly_contribution_brl numeric CHECK (monthly_contribution_brl IS NULL OR monthly_contribution_brl > 0),
   cash_carryover_brl       numeric NOT NULL DEFAULT 0 CHECK (cash_carryover_brl >= 0),
+  checklist_state          jsonb NOT NULL DEFAULT '{}'::jsonb,
   created_at               timestamptz NOT NULL DEFAULT now(),
   updated_at               timestamptz NOT NULL DEFAULT now()
 );
@@ -120,7 +121,8 @@ ALTER TABLE public.user_settings
   ADD COLUMN IF NOT EXISTS strategy_mode text NOT NULL DEFAULT 'classes' CHECK (strategy_mode IN ('classes', 'assets')),
   ADD COLUMN IF NOT EXISTS patrimony_goal_brl numeric CHECK (patrimony_goal_brl IS NULL OR patrimony_goal_brl > 0),
   ADD COLUMN IF NOT EXISTS monthly_contribution_brl numeric CHECK (monthly_contribution_brl IS NULL OR monthly_contribution_brl > 0),
-  ADD COLUMN IF NOT EXISTS cash_carryover_brl numeric NOT NULL DEFAULT 0 CHECK (cash_carryover_brl >= 0);
+  ADD COLUMN IF NOT EXISTS cash_carryover_brl numeric NOT NULL DEFAULT 0 CHECK (cash_carryover_brl >= 0),
+  ADD COLUMN IF NOT EXISTS checklist_state jsonb NOT NULL DEFAULT '{}'::jsonb;
 
 -- -----------------------------------------------------------------------------
 -- 3. Renda variável
@@ -160,6 +162,24 @@ CREATE TABLE IF NOT EXISTS public.transactions (
 CREATE INDEX IF NOT EXISTS transactions_user_id_idx ON public.transactions (user_id);
 CREATE INDEX IF NOT EXISTS transactions_asset_executed_idx
   ON public.transactions (asset_id, executed_at, created_at);
+
+CREATE TABLE IF NOT EXISTS public.corporate_events (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id     uuid NOT NULL REFERENCES auth.users (id) ON DELETE CASCADE,
+  ticker      text NOT NULL,
+  asset_class public.asset_class NOT NULL,
+  event_type  text NOT NULL CHECK (event_type IN ('split', 'inplit')),
+  ratio_from  numeric NOT NULL CHECK (ratio_from > 0),
+  ratio_to    numeric NOT NULL CHECK (ratio_to > 0),
+  event_date  date NOT NULL,
+  notes       text,
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS corporate_events_user_id_idx
+  ON public.corporate_events (user_id);
+CREATE INDEX IF NOT EXISTS corporate_events_user_ticker_date_idx
+  ON public.corporate_events (user_id, ticker, event_date);
 
 -- -----------------------------------------------------------------------------
 -- 4. Renda fixa
@@ -255,30 +275,98 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 DECLARE
-  tx         record;
-  v_qty      numeric := 0;
-  v_avg      numeric := 0;
-  v_epsilon  constant numeric := 0.00000001;
+  v_user_id      uuid;
+  v_ticker       text;
+  v_asset_class  public.asset_class;
+  entry          record;
+  v_qty          numeric := 0;
+  v_invested     numeric := 0;
+  v_avg          numeric := 0;
+  v_factor       numeric := 1;
+  v_new_qty      numeric := 0;
+  v_epsilon      constant numeric := 0.00000001;
 BEGIN
-  FOR tx IN
-    SELECT type, quantity, unit_price, fees
-      FROM public.transactions
-     WHERE asset_id = p_asset_id
-     ORDER BY executed_at, created_at, id
+  SELECT user_id, ticker, asset_class
+    INTO v_user_id, v_ticker, v_asset_class
+    FROM public.variable_assets
+   WHERE id = p_asset_id;
+
+  IF NOT FOUND THEN
+    RETURN;
+  END IF;
+
+  -- Ordenação determinística no mesmo dia: buy (0) -> evento corporativo (1) -> sell (2)
+  FOR entry IN
+    SELECT
+      (t.executed_at AT TIME ZONE 'UTC')::date AS ev_date,
+      CASE WHEN t.type = 'buy' THEN 0 ELSE 2 END AS ev_priority,
+      t.executed_at AS ev_ts,
+      t.id::text AS ev_id,
+      t.type::text AS kind,
+      t.quantity AS qty,
+      t.unit_price AS unit_price,
+      t.fees AS fees,
+      NULL::numeric AS ratio_from,
+      NULL::numeric AS ratio_to
+    FROM public.transactions t
+    WHERE t.asset_id = p_asset_id
+
+    UNION ALL
+
+    SELECT
+      ce.event_date AS ev_date,
+      1 AS ev_priority,
+      ce.created_at AS ev_ts,
+      ce.id::text AS ev_id,
+      ce.event_type AS kind,
+      NULL::numeric AS qty,
+      NULL::numeric AS unit_price,
+      NULL::numeric AS fees,
+      ce.ratio_from AS ratio_from,
+      ce.ratio_to AS ratio_to
+    FROM public.corporate_events ce
+    WHERE ce.user_id = v_user_id
+      AND ce.ticker = v_ticker
+      AND ce.asset_class = v_asset_class
+
+    ORDER BY ev_date, ev_priority, ev_ts, ev_id
   LOOP
-    IF tx.type = 'buy' THEN
-      v_avg := (v_qty * v_avg + tx.quantity * tx.unit_price + tx.fees) / (v_qty + tx.quantity);
-      v_qty := v_qty + tx.quantity;
-    ELSE
-      IF tx.quantity > v_qty + v_epsilon THEN
+    IF entry.kind = 'buy' THEN
+      v_invested := v_invested + entry.qty * entry.unit_price + entry.fees;
+      v_qty := v_qty + entry.qty;
+      IF v_qty > v_epsilon THEN
+        v_avg := v_invested / v_qty;
+      ELSE
+        v_avg := 0;
+      END IF;
+    ELSIF entry.kind = 'sell' THEN
+      IF entry.qty > v_qty + v_epsilon THEN
         RAISE EXCEPTION 'Saldo insuficiente: a venda de % excede a quantidade em custódia (%).',
-          tx.quantity, v_qty
+          entry.qty, v_qty
           USING ERRCODE = '23514';
       END IF;
-      v_qty := v_qty - tx.quantity;
+      v_invested := GREATEST(0, v_invested - (entry.qty * v_avg));
+      v_qty := v_qty - entry.qty;
       IF v_qty <= v_epsilon THEN
         v_qty := 0;
         v_avg := 0;
+        v_invested := 0;
+      END IF;
+    ELSIF entry.kind IN ('split', 'inplit') AND v_qty > v_epsilon THEN
+      IF entry.ratio_from > 0 AND entry.ratio_to > 0 THEN
+        v_factor := entry.ratio_to / entry.ratio_from;
+        v_new_qty := v_qty * v_factor;
+        IF abs(v_new_qty - round(v_new_qty)) < 0.0000001 THEN
+          v_new_qty := round(v_new_qty);
+        END IF;
+        v_qty := v_new_qty;
+        IF v_qty > v_epsilon THEN
+          v_avg := v_invested / v_qty;
+        ELSE
+          v_qty := 0;
+          v_avg := 0;
+          v_invested := 0;
+        END IF;
       END IF;
     END IF;
   END LOOP;
@@ -286,7 +374,7 @@ BEGIN
   UPDATE public.variable_assets
      SET quantity = v_qty,
          average_price = v_avg,
-         total_invested = v_qty * v_avg
+         total_invested = v_invested
    WHERE id = p_asset_id;
 END;
 $$;
@@ -388,6 +476,7 @@ ALTER TABLE public.macro_rates_cache   ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.user_settings       ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.variable_assets     ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.transactions        ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.corporate_events    ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.fixed_income_assets ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.dividends           ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.portfolio_plan_items ENABLE ROW LEVEL SECURITY;
@@ -412,6 +501,11 @@ CREATE POLICY variable_assets_owner ON public.variable_assets
 
 DROP POLICY IF EXISTS transactions_owner ON public.transactions;
 CREATE POLICY transactions_owner ON public.transactions
+  FOR ALL TO authenticated
+  USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
+
+DROP POLICY IF EXISTS corporate_events_owner ON public.corporate_events;
+CREATE POLICY corporate_events_owner ON public.corporate_events
   FOR ALL TO authenticated
   USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
 
@@ -443,6 +537,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
   public.user_settings,
   public.variable_assets,
   public.transactions,
+  public.corporate_events,
   public.fixed_income_assets,
   public.dividends,
   public.portfolio_plan_items
@@ -452,6 +547,7 @@ GRANT ALL ON
   public.user_settings,
   public.variable_assets,
   public.transactions,
+  public.corporate_events,
   public.fixed_income_assets,
   public.dividends,
   public.portfolio_plan_items

@@ -2,6 +2,7 @@
 
 import {
   AlertTriangle,
+  Check,
   ChevronDown,
   ExternalLink,
   Loader2,
@@ -22,6 +23,7 @@ import { toast } from "sonner";
 import {
   deletePlanItem,
   loadFii100kPreset,
+  saveChecklistState,
   togglePlanItemStatus,
   updateStrategyPlanSettings,
   upsertPlanItem,
@@ -58,6 +60,13 @@ import {
   FII_100K_PRESET,
 } from "@/lib/portfolio/asset-plan";
 import type { PlanQuoteEntry } from "@/lib/portfolio/portfolio-service";
+import {
+  isVpStale90Days,
+  MONTHLY_RITUAL_ITEMS,
+  normalizeChecklistState,
+  type NormalizedChecklistState,
+  QUARTERLY_RITUAL_ITEMS,
+} from "@/lib/portfolio/ritual-checklist";
 import {
   ASSET_CLASS_META,
   parseLocaleDecimal,
@@ -114,6 +123,8 @@ export interface AssetPlanViewProps {
   monthlyContributionBrl: number | null;
   cashCarryoverBrl: number;
   monthConfirmedDividendsBrl: number;
+  initialChecklistState?: NormalizedChecklistState;
+  todayIso?: string;
   onLaunchOrder: (order: LaunchDay10OrderPayload) => void;
 }
 
@@ -125,6 +136,8 @@ export function AssetPlanView({
   monthlyContributionBrl,
   cashCarryoverBrl,
   monthConfirmedDividendsBrl,
+  initialChecklistState,
+  todayIso,
   onLaunchOrder,
 }: AssetPlanViewProps) {
   const router = useRouter();
@@ -134,6 +147,53 @@ export function AssetPlanView({
   const [isSavingCarryover, setIsSavingCarryover] = useState(false);
   const [isSavingSettings, setIsSavingSettings] = useState(false);
   const [togglingId, setTogglingId] = useState<string | null>(null);
+
+  // Ritual da Etapa 6 (colapsado por padrão para manter o layout limpo)
+  const [ritualExpanded, setRitualExpanded] = useState(false);
+  const [isSavingChecklist, setIsSavingChecklist] = useState(false);
+  const [checklistState, setChecklistState] = useState<NormalizedChecklistState>(() =>
+    normalizeChecklistState(initialChecklistState, todayIso),
+  );
+
+  async function handleToggleChecklistItem(
+    periodKind: "monthly" | "quarterly",
+    itemId: string,
+  ) {
+    if (isSavingChecklist) return;
+
+    const prevState = checklistState;
+    const base = normalizeChecklistState(prevState, todayIso);
+    const currentList =
+      periodKind === "monthly" ? base.monthlyCompleted : base.quarterlyCompleted;
+    const alreadyDone = currentList.includes(itemId);
+    const updatedList = alreadyDone
+      ? currentList.filter((id) => id !== itemId)
+      : [...currentList, itemId];
+
+    const nextState: NormalizedChecklistState =
+      periodKind === "monthly"
+        ? { ...base, monthlyCompleted: updatedList }
+        : { ...base, quarterlyCompleted: updatedList };
+
+    setChecklistState(nextState);
+    setIsSavingChecklist(true);
+    try {
+      const res = await saveChecklistState(nextState);
+      if (!res.ok) {
+        setChecklistState(prevState);
+        toast.error(res.error ?? "Não foi possível salvar o checklist.");
+        return;
+      }
+      if (res.data) {
+        setChecklistState(normalizeChecklistState(res.data, todayIso));
+      }
+    } catch {
+      setChecklistState(prevState);
+      toast.error("Erro de conexão ao salvar checklist.");
+    } finally {
+      setIsSavingChecklist(false);
+    }
+  }
 
   // Inputs do Piloto do Dia 10
   const [monthlyInputRaw, setMonthlyInputRaw] = useState(() =>
@@ -972,10 +1032,22 @@ export function AssetPlanView({
                                   <span className="text-muted-foreground">Sem cotação</span>
                                 )}
                               </p>
-                              <p className="mt-0.5 text-[11px] text-muted-foreground">
-                                P/VP {pvpText}
-                                {maxPvpText ? ` / ${maxPvpText}` : ""}
-                              </p>
+                               <p className="mt-0.5 flex items-center justify-end gap-1 text-[11px] text-muted-foreground">
+                                 <span>
+                                   P/VP {pvpText}
+                                   {maxPvpText ? ` / ${maxPvpText}` : ""}
+                                 </span>
+                                 {item.unlocked &&
+                                   item.vp_per_share !== null &&
+                                   isVpStale90Days(item.updated_at, todayIso) && (
+                                     <Badge
+                                       variant="outline"
+                                       className="h-4 border-amber-500/40 bg-amber-500/10 px-1 text-[9px] font-medium text-amber-700 dark:text-amber-400"
+                                     >
+                                       VP &gt;90d
+                                     </Badge>
+                                   )}
+                               </p>
                             </div>
                           </div>
 
@@ -1058,6 +1130,143 @@ export function AssetPlanView({
           })}
         </div>
       </section>
+
+      {/* ===================================================================== */}
+      {/* RITUAL DA ETAPA 6 — Checklist Mensal & Trimestral (colapsável)        */}
+      {/* ===================================================================== */}
+      <Card className="w-full min-w-0 gap-0 overflow-hidden py-0">
+        <button
+          type="button"
+          aria-expanded={ritualExpanded}
+          onClick={() => setRitualExpanded((prev) => !prev)}
+          className="flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 bg-muted/20 px-4 py-3 text-left transition-colors hover:bg-muted/40 md:px-5"
+        >
+          <div className="min-w-0">
+            <h3 className="truncate text-sm font-semibold tracking-tight">
+              Ritual do Dia 10 &amp; Trimestral
+            </h3>
+            <p className="mt-0.5 truncate text-[11px] text-muted-foreground font-numeric">
+              {checklistState.monthlyPeriod} · {checklistState.quarterlyPeriod}
+            </p>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <span className="text-xs font-medium text-muted-foreground font-numeric">
+              Mensal {checklistState.monthlyCompleted.length}/
+              {MONTHLY_RITUAL_ITEMS.length} · Trim.{" "}
+              {checklistState.quarterlyCompleted.length}/
+              {QUARTERLY_RITUAL_ITEMS.length}
+            </span>
+            <ChevronDown
+              className={cn(
+                "size-4 shrink-0 text-muted-foreground transition-transform",
+                ritualExpanded && "rotate-180",
+              )}
+            />
+          </div>
+        </button>
+
+        {ritualExpanded && (
+          <div className="divide-y border-t text-xs">
+            <div className="space-y-2 px-4 py-3.5 md:px-5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-semibold tracking-tight text-foreground">
+                  Checklist Mensal ({checklistState.monthlyPeriod})
+                </p>
+                <span className="text-[11px] text-muted-foreground font-numeric">
+                  {checklistState.monthlyCompleted.length}/
+                  {MONTHLY_RITUAL_ITEMS.length}
+                </span>
+              </div>
+              <div className="space-y-1.5">
+                {MONTHLY_RITUAL_ITEMS.map((step) => {
+                  const checked = checklistState.monthlyCompleted.includes(step.id);
+                  return (
+                    <button
+                      key={step.id}
+                      type="button"
+                      role="checkbox"
+                      aria-checked={checked}
+                      disabled={isSavingChecklist}
+                      onClick={() => void handleToggleChecklistItem("monthly", step.id)}
+                      className="flex w-full min-w-0 items-start gap-2.5 rounded-md border px-2.5 py-2 text-left transition-colors hover:bg-muted/30 disabled:opacity-60"
+                    >
+                      <span
+                        className={cn(
+                          "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded border",
+                          checked
+                            ? "border-gain bg-gain text-background"
+                            : "border-muted-foreground/40 bg-background",
+                        )}
+                      >
+                        {checked && <Check className="size-3" strokeWidth={2.5} />}
+                      </span>
+                      <span
+                        className={cn(
+                          "min-w-0 break-words leading-snug",
+                          checked
+                            ? "text-muted-foreground line-through"
+                            : "text-foreground",
+                        )}
+                      >
+                        {step.label}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="space-y-2 px-4 py-3.5 md:px-5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-semibold tracking-tight text-foreground">
+                  Checklist Trimestral ({checklistState.quarterlyPeriod})
+                </p>
+                <span className="text-[11px] text-muted-foreground font-numeric">
+                  {checklistState.quarterlyCompleted.length}/
+                  {QUARTERLY_RITUAL_ITEMS.length}
+                </span>
+              </div>
+              <div className="space-y-1.5">
+                {QUARTERLY_RITUAL_ITEMS.map((step) => {
+                  const checked = checklistState.quarterlyCompleted.includes(step.id);
+                  return (
+                    <button
+                      key={step.id}
+                      type="button"
+                      role="checkbox"
+                      aria-checked={checked}
+                      disabled={isSavingChecklist}
+                      onClick={() => void handleToggleChecklistItem("quarterly", step.id)}
+                      className="flex w-full min-w-0 items-start gap-2.5 rounded-md border px-2.5 py-2 text-left transition-colors hover:bg-muted/30 disabled:opacity-60"
+                    >
+                      <span
+                        className={cn(
+                          "mt-0.5 flex size-4 shrink-0 items-center justify-center rounded border",
+                          checked
+                            ? "border-gain bg-gain text-background"
+                            : "border-muted-foreground/40 bg-background",
+                        )}
+                      >
+                        {checked && <Check className="size-3" strokeWidth={2.5} />}
+                      </span>
+                      <span
+                        className={cn(
+                          "min-w-0 break-words leading-snug",
+                          checked
+                            ? "text-muted-foreground line-through"
+                            : "text-foreground",
+                        )}
+                      >
+                        {step.label}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+      </Card>
 
       {/* ===================================================================== */}
       {/* BLOCO 3 — Ajustes da Trilha (discreto)                                */}
