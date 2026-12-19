@@ -6,6 +6,18 @@ O formato é baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.
 
 ---
 
+## [1.5.1] - 2026-12-19
+
+### Alterado
+- **Polimento de hierarquia e legibilidade da Visão Geral (`/`):**
+  - Barra superior unificada em 1 única linha (status do mercado à esquerda e botão compacto `+ Lançar` à direita, removendo o botão redundante `Carteira →`);
+  - Card Hero simplificado exclusivamente para `PATRIMÔNIO TOTAL`, `Reserva` (quando houver) e linha única `Ganho total:` (`R$` e `%`), removendo ruído de curto prazo (`Variação do dia`) e duplicações da meta/fase;
+  - Subtexto do KPI `Total Investido` refinado para `Total aportado`;
+  - Card `AllocationCard` consolidado como dono único da jornada: cabeçalho `Trilha FIIs · Fase N (X/11)` + `Piloto Dia 10 →`, sublinha compacta `Meta R$ 100 mil · X,X%` (também disponível no modo Por Classe), rodapé de próximo gatilho sem truncamento de valores monetários e novo suporte `compact` em `<Money />` (`formatCompactBRL`) com respeito integral ao modo privacidade;
+  - `TopPositionsCard` exibindo metadado curto de classe e quantidade (`FII · 1 cota`, `Ação BR · 10 ações`) em vez da razão social longa da B3.
+
+---
+
 ## [1.5.0] - 2026-12-19
 
 ### Adicionado

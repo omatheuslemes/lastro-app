@@ -4,11 +4,30 @@ import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { Money, Percent } from "@/components/ui-lastro/money";
+import { formatQuantity } from "@/lib/format";
 import {
   ASSET_CLASS_META,
   formatFixedIncomeRate,
   type PortfolioSnapshot,
 } from "@/lib/portfolio/types";
+import type { AssetClass } from "@/types/database";
+
+function formatVariableSubtitle(assetClass: AssetClass, quantity: number): string {
+  const classLabel = ASSET_CLASS_META[assetClass].singularLabel;
+  const qtyLabel = formatQuantity(quantity);
+  const isSingular = quantity === 1;
+
+  let unit: string;
+  if (assetClass === "fii" || assetClass === "etf_br" || assetClass === "etf_us") {
+    unit = isSingular ? "cota" : "cotas";
+  } else if (assetClass === "acao_br") {
+    unit = isSingular ? "ação" : "ações";
+  } else {
+    unit = "un.";
+  }
+
+  return `${classLabel} · ${qtyLabel} ${unit}`;
+}
 
 interface TopPositionRow {
   id: string;
@@ -39,7 +58,7 @@ export function TopPositionsCard({
         rows.push({
           id: `rv-${item.id}`,
           title: item.ticker,
-          subtitle: item.name ?? ASSET_CLASS_META[item.assetClass].singularLabel,
+          subtitle: formatVariableSubtitle(item.assetClass, item.quantity),
           badgeLabel: ASSET_CLASS_META[item.assetClass].singularLabel,
           valueBrl,
           weightPercent,

@@ -6,6 +6,16 @@
 const LOCALE = "pt-BR";
 
 const brl = new Intl.NumberFormat(LOCALE, { style: "currency", currency: "BRL" });
+const brlInteger = new Intl.NumberFormat(LOCALE, {
+  style: "currency",
+  currency: "BRL",
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 0,
+});
+const integerGrouping = new Intl.NumberFormat(LOCALE, {
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 0,
+});
 const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 
 function isFiniteNumber(value: number | null | undefined): value is number {
@@ -19,6 +29,28 @@ export const HIDDEN_VALUE = "••••••";
 
 export function formatBRL(value: number | null | undefined): string {
   return isFiniteNumber(value) ? brl.format(value) : EMPTY_VALUE;
+}
+
+/**
+ * Formatação monetária compacta para metas e gatilhos:
+ * - Valores redondos em milhares (>= 1000 e divisível por 1000): "R$ 100 mil", "R$ 5 mil"
+ * - Demais inteiros sem centavos relevantes: evita ",00" (ex.: "R$ 2.500")
+ * - Valores com centavos: formato BRL padrão (ex.: "R$ 2.450,50")
+ */
+export function formatCompactBRL(value: number | null | undefined): string {
+  if (!isFiniteNumber(value)) return EMPTY_VALUE;
+  const abs = Math.abs(value);
+  const sign = value < 0 ? "-" : "";
+
+  if (abs >= 1000 && abs % 1000 === 0) {
+    return `${sign}R$ ${integerGrouping.format(abs / 1000)} mil`;
+  }
+
+  if (Math.abs(value - Math.round(value)) < 1e-9) {
+    return brlInteger.format(Math.round(value));
+  }
+
+  return brl.format(value);
 }
 
 export function formatUSD(value: number | null | undefined): string {

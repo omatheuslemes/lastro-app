@@ -24,7 +24,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui-lastro/empty-state";
 import { Money, Percent } from "@/components/ui-lastro/money";
-import { formatBRL, formatPercent } from "@/lib/format";
+import { formatBRL } from "@/lib/format";
 import type { AllocationTargetsMap } from "@/lib/portfolio/allocation-targets";
 import {
   buildOwnedByTickerFromSnapshot,
@@ -146,13 +146,13 @@ export function OverviewView({
 
   return (
     <div className="w-full min-w-0 max-w-full space-y-6">
-      {/* Cabeçalho */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      {/* Cabeçalho em 1 única linha */}
+      <div className="flex items-center justify-between gap-2">
         <div className="min-w-0">
           <h1 className="hidden text-xl font-semibold tracking-tight md:block">
             Visão Geral
           </h1>
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground md:mt-1">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground md:mt-1">
             {snapshot.hasVariableAssets || assetPlanItems.length > 0 ? (
               <QuoteStatusInline
                 lastQuoteUpdateAt={effectiveLastQuoteUpdateAt}
@@ -169,27 +169,15 @@ export function OverviewView({
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            asChild
-            className="flex-1 sm:flex-initial"
-          >
-            <Link href="/carteira" prefetch={true}>
-              Carteira
-              <ArrowRight className="size-3.5" />
-            </Link>
-          </Button>
-          <Button
-            type="button"
-            onClick={openDefaultAddDialog}
-            className="flex-1 sm:flex-initial"
-          >
-            <Plus className="size-4" />
-            Lançar
-          </Button>
-        </div>
+        <Button
+          type="button"
+          size="sm"
+          onClick={openDefaultAddDialog}
+          className="shrink-0"
+        >
+          <Plus className="size-3.5" />
+          Lançar
+        </Button>
       </div>
 
       {/* Alerta discreto caso falte USD/BRL */}
@@ -239,87 +227,24 @@ export function OverviewView({
               <Money value={snapshot.totalPatrimonyBrl} />
             </p>
 
-            {hasActiveAssetPlan && assetPlanEvaluation && (
-              <div className="min-w-0 space-y-0.5 text-xs text-muted-foreground font-numeric">
-                {assetPlanEvaluation.goalProgress.goalBrl > 0 && (
-                  <p className="truncate">
-                    Meta{" "}
-                    <Money
-                      value={assetPlanEvaluation.goalProgress.goalBrl}
-                      className="font-medium text-foreground"
-                    />
-                    {" · "}
-                    <span className="font-medium text-foreground">
-                      {formatPercent(assetPlanEvaluation.goalProgress.progressPct, {
-                        digits: 1,
-                      })}
-                    </span>
-                    {" · Faltam "}
-                    <Money
-                      value={assetPlanEvaluation.goalProgress.missingBrl}
-                      className="font-medium text-foreground"
-                    />
-                  </p>
-                )}
-                <p className="truncate">
-                  Fase {assetPlanEvaluation.currentPhase} ·{" "}
-                  {assetPlanEvaluation.unlockedCount}/
-                  {assetPlanEvaluation.totalCount} FIIs liberados
-                  {assetPlanEvaluation.nextMilestone && (
-                    <>
-                      {" · Próx: "}
-                      <span className="font-mono font-medium text-foreground">
-                        {assetPlanEvaluation.nextMilestone.ticker}
-                      </span>
-                      {" em "}
-                      <Money
-                        value={
-                          assetPlanEvaluation.nextMilestone.unlockPatrimonyBrl
-                        }
-                        className="font-medium text-foreground"
-                      />
-                    </>
-                  )}
-                </p>
-              </div>
-            )}
-
             {snapshot.emergencyFundBrl > 0 && (
-              <p className="truncate text-xs text-muted-foreground">
+              <p className="text-xs text-muted-foreground">
                 Reserva:{" "}
                 <Money
                   value={snapshot.emergencyFundBrl}
                   className="font-medium text-foreground"
                 />
-                {" · "}
-                Carteira:{" "}
-                <Money
-                  value={snapshot.strategyPatrimonyBrl}
-                  className="font-medium text-foreground"
-                />
               </p>
             )}
 
-            <div className="flex flex-wrap items-center gap-x-6 gap-y-2 border-t pt-3 text-xs">
-              <div className="flex items-center gap-1.5">
-                <span className="text-muted-foreground">Variação do dia:</span>
-                <span className="font-medium">
-                  <Money value={snapshot.totalDayChangeBrl} signed tone />
-                </span>
-                <span>
-                  (<Percent value={snapshot.totalDayChangePercent} signed tone />)
-                </span>
-              </div>
-
-              <div className="flex items-center gap-1.5">
-                <span className="text-muted-foreground">Ganho acumulado:</span>
-                <span className="font-medium">
-                  <Money value={snapshot.totalGainBrl} signed tone />
-                </span>
-                <span>
-                  (<Percent value={snapshot.totalGainPercent} signed tone />)
-                </span>
-              </div>
+            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 border-t pt-3 text-xs">
+              <span className="text-muted-foreground">Ganho total:</span>
+              <span className="font-medium">
+                <Money value={snapshot.totalGainBrl} signed tone />
+              </span>
+              <span>
+                (<Percent value={snapshot.totalGainPercent} signed tone />)
+              </span>
             </div>
           </Card>
 
@@ -336,7 +261,7 @@ export function OverviewView({
                 <Money value={snapshot.totalInvestedBrl} />
               </p>
               <p className="truncate text-xs text-muted-foreground">
-                Custo base em BRL
+                Total aportado
               </p>
             </Card>
 
@@ -382,6 +307,7 @@ export function OverviewView({
                 allocationTargets={allocationTargets}
                 allocationPreset={allocationPreset}
                 strategyMode={strategyMode}
+                patrimonyGoalBrl={patrimonyGoalBrl}
                 assetPlanEvaluation={assetPlanEvaluation}
                 onQuickAddClass={handleQuickAddClass}
                 onQuickAddTicker={handleQuickAddTicker}

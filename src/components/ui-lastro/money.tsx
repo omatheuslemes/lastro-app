@@ -1,7 +1,12 @@
 "use client";
 
 import { usePrivacy } from "@/components/providers/privacy-provider";
-import { formatBRL, formatPercent, formatUSD } from "@/lib/format";
+import {
+  formatBRL,
+  formatCompactBRL,
+  formatPercent,
+  formatUSD,
+} from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 type MoneyProps = {
@@ -9,6 +14,7 @@ type MoneyProps = {
   currency?: "BRL" | "USD";
   signed?: boolean;
   tone?: boolean;
+  compact?: boolean;
   className?: string;
 };
 
@@ -18,10 +24,16 @@ export function Money({
   currency = "BRL",
   signed = false,
   tone = false,
+  compact = false,
   className,
 }: MoneyProps) {
   const { mask } = usePrivacy();
-  const formattedBase = currency === "USD" ? formatUSD(value) : formatBRL(value);
+  const formattedBase =
+    currency === "USD"
+      ? formatUSD(value)
+      : compact
+        ? formatCompactBRL(value)
+        : formatBRL(value);
   const formatted =
     signed && typeof value === "number" && Number.isFinite(value) && value > 0
       ? `+${formattedBase}`

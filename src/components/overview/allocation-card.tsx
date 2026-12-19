@@ -78,6 +78,7 @@ export function AllocationCard({
   allocationTargets = null,
   allocationPreset = null,
   strategyMode = "classes",
+  patrimonyGoalBrl = null,
   assetPlanEvaluation = null,
   onQuickAddClass,
   onQuickAddTicker,
@@ -86,10 +87,21 @@ export function AllocationCard({
   allocationTargets?: AllocationTargetsMap | null;
   allocationPreset?: AllocationPresetId | null;
   strategyMode?: StrategyMode;
+  patrimonyGoalBrl?: number | null;
   assetPlanEvaluation?: AssetPlanEvaluation | null;
   onQuickAddClass?: (assetClass: PortfolioClassKey) => void;
   onQuickAddTicker?: (payload: QuickAddTickerPayload) => void;
 }) {
+  const hasClassPatrimonyGoal =
+    typeof patrimonyGoalBrl === "number" &&
+    Number.isFinite(patrimonyGoalBrl) &&
+    patrimonyGoalBrl > 0;
+  const classGoalProgressPct = hasClassPatrimonyGoal
+    ? Math.min(
+        100,
+        Math.max(0, (snapshot.strategyPatrimonyBrl / patrimonyGoalBrl) * 100),
+      )
+    : 0;
   if (
     strategyMode === "assets" &&
     assetPlanEvaluation !== null &&
@@ -102,19 +114,40 @@ export function AllocationCard({
     return (
       <Card className="w-full min-w-0 max-w-full gap-4 overflow-hidden p-4 md:p-5">
         {/* Cabeçalho */}
-        <div className="flex min-w-0 items-center justify-between gap-2">
-          <h2 className="min-w-0 truncate text-sm font-semibold tracking-tight font-numeric">
-            Trilha FIIs · Fase {assetPlanEvaluation.currentPhase}
-          </h2>
+        <div className="min-w-0">
+          <div className="flex min-w-0 items-center justify-between gap-2">
+            <h2 className="min-w-0 truncate text-sm font-semibold tracking-tight font-numeric">
+              Trilha FIIs · Fase {assetPlanEvaluation.currentPhase} (
+              {assetPlanEvaluation.unlockedCount}/
+              {assetPlanEvaluation.totalCount})
+            </h2>
 
-          <Link
-            href="/carteira?aba=metas"
-            prefetch={true}
-            className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-foreground transition-colors hover:text-emerald-600 dark:hover:text-emerald-400"
-          >
-            Piloto do Dia 10
-            <ArrowRight className="size-3.5 shrink-0" />
-          </Link>
+            <Link
+              href="/carteira?aba=metas"
+              prefetch={true}
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-xs font-medium text-foreground transition-colors hover:text-emerald-600 dark:hover:text-emerald-400"
+            >
+              Piloto Dia 10
+              <ArrowRight className="size-3.5 shrink-0" />
+            </Link>
+          </div>
+
+          {assetPlanEvaluation.goalProgress.goalBrl > 0 && (
+            <p className="mt-0.5 text-xs text-muted-foreground font-numeric">
+              Meta{" "}
+              <Money
+                value={assetPlanEvaluation.goalProgress.goalBrl}
+                compact
+                className="font-medium text-foreground"
+              />
+              {" · "}
+              <span className="font-medium text-foreground">
+                {formatPercent(assetPlanEvaluation.goalProgress.progressPct, {
+                  digits: 1,
+                })}
+              </span>
+            </p>
+          )}
         </div>
 
         {/* Resumo Macro (2 células numéricas lado a lado, sem barra) */}
@@ -234,29 +267,41 @@ export function AllocationCard({
           })}
         </div>
 
-        {/* Rodapé discreto */}
-        <div className="min-w-0 border-t pt-3 text-xs text-muted-foreground font-numeric">
+        {/* Rodapé de próximo gatilho (sem truncamento de valores monetários) */}
+        <div className="min-w-0 border-t pt-3 text-xs text-muted-foreground">
           {assetPlanEvaluation.nextMilestone ? (
-            <p className="truncate">
-              Próxima liberação:{" "}
-              <span className="font-mono font-semibold text-foreground">
-                {assetPlanEvaluation.nextMilestone.ticker}
-              </span>{" "}
-              aos{" "}
-              <Money
-                value={assetPlanEvaluation.nextMilestone.unlockPatrimonyBrl}
-                className="font-medium text-foreground"
-              />{" "}
-              (faltam{" "}
-              <Money
-                value={assetPlanEvaluation.nextMilestone.missingToUnlockBrl}
-                className="font-medium text-foreground"
-              />
-              )
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+              <span>
+                Próx:{" "}
+                <span className="font-mono font-semibold text-foreground">
+                  {assetPlanEvaluation.nextMilestone.ticker}
+                </span>
+              </span>
+              <span className="text-right font-numeric">
+                aos{" "}
+                <Money
+                  value={assetPlanEvaluation.nextMilestone.unlockPatrimonyBrl}
+                  compact
+                  className="font-medium text-foreground"
+                />
+                {assetPlanEvaluation.planPatrimonyBrl > 0 && (
+                  <>
+                    {" · faltam "}
+                    <Money
+                      value={
+                        assetPlanEvaluation.nextMilestone.missingToUnlockBrl
+                      }
+                      compact
+                      className="font-medium text-foreground"
+                    />
+                  </>
+                )}
+              </span>
+            </div>
           ) : (
-            <p className="truncate">
-              Todos os {assetPlanEvaluation.totalCount} ativos da trilha estão liberados.
+            <p>
+              Todos os {assetPlanEvaluation.totalCount} ativos da trilha estão
+              liberados.
             </p>
           )}
         </div>
@@ -273,19 +318,36 @@ export function AllocationCard({
     return (
       <Card className="w-full min-w-0 max-w-full gap-4 overflow-hidden p-4 md:p-5">
         {/* Cabeçalho */}
-        <div className="flex min-w-0 items-center justify-between gap-2">
-          <h2 className="min-w-0 truncate text-sm font-semibold tracking-tight">
-            Estratégia · {strategyName}
-          </h2>
+        <div className="min-w-0">
+          <div className="flex min-w-0 items-center justify-between gap-2">
+            <h2 className="min-w-0 truncate text-sm font-semibold tracking-tight">
+              Estratégia · {strategyName}
+            </h2>
 
-          <Link
-            href="/carteira?aba=metas"
-            prefetch={true}
-            className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-foreground transition-colors hover:text-emerald-600 dark:hover:text-emerald-400"
-          >
-            Simular aporte
-            <ArrowRight className="size-3.5 shrink-0" />
-          </Link>
+            <Link
+              href="/carteira?aba=metas"
+              prefetch={true}
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-xs font-medium text-foreground transition-colors hover:text-emerald-600 dark:hover:text-emerald-400"
+            >
+              Simular aporte
+              <ArrowRight className="size-3.5 shrink-0" />
+            </Link>
+          </div>
+
+          {hasClassPatrimonyGoal && (
+            <p className="mt-0.5 text-xs text-muted-foreground font-numeric">
+              Meta{" "}
+              <Money
+                value={patrimonyGoalBrl}
+                compact
+                className="font-medium text-foreground"
+              />
+              {" · "}
+              <span className="font-medium text-foreground">
+                {formatPercent(classGoalProgressPct, { digits: 1 })}
+              </span>
+            </p>
+          )}
         </div>
 
         {/* Lista 100% numérica de todas as classes da estratégia */}
@@ -399,9 +461,24 @@ export function AllocationCard({
           <h2 className="truncate text-sm font-semibold tracking-tight">
             Alocação por Classe
           </h2>
-          <p className="mt-0.5 truncate text-xs text-muted-foreground">
-            Toque em uma classe para filtrar na carteira
-          </p>
+          {hasClassPatrimonyGoal ? (
+            <p className="mt-0.5 text-xs text-muted-foreground font-numeric">
+              Meta{" "}
+              <Money
+                value={patrimonyGoalBrl}
+                compact
+                className="font-medium text-foreground"
+              />
+              {" · "}
+              <span className="font-medium text-foreground">
+                {formatPercent(classGoalProgressPct, { digits: 1 })}
+              </span>
+            </p>
+          ) : (
+            <p className="mt-0.5 truncate text-xs text-muted-foreground">
+              Toque em uma classe para filtrar na carteira
+            </p>
+          )}
         </div>
 
         <span className="shrink-0 text-xs text-muted-foreground font-numeric">
