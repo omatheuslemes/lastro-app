@@ -1,0 +1,63 @@
+name: Supabase Keep-Alive
+
+on:
+  schedule:
+    # Roda toda segunda e quinta às 12:00 UTC (08:00 MS / 09:00 Brasília)
+    # Intervalo máximo de 4 dias — abaixo do limite típico de 7 dias do plano Free
+    - cron: "0 12 * * 1,4"
+  workflow_dispatch: # Permite disparar manualmente na aba Actions para testar
+
+concurrency:
+  group: supabase-keepalive
+  cancel-in-progress: true
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Ping Supabase (PostgREST + PostgreSQL)
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "Erro: configure os secrets SUPABASE_URL e SUPABASE_ANON_KEY no repositório."
+            exit 1
+          fi
+
+          BASE_URL="${SUPABASE_URL%/}"
+
+          # 1) Valida se a URL, a chave anon e o gateway PostgREST estão saudáveis
+          GATEWAY_STATUS=$(curl -sS -o /dev/null -w "%{http_code}" \
+            --max-time 30 --retry 2 --retry-delay 5 \
+            -H "apikey: $SUPABASE_ANON_KEY" \
+            -H "Authorization: Bearer $SUPABASE_ANON_KEY" \
+            "$BASE_URL/rest/v1/")
+
+          echo "PostgREST gateway HTTP: $GATEWAY_STATUS"
+
+          if [ "$GATEWAY_STATUS" -ne 200 ]; then
+            echo "Falha no gateway (projeto pausado, URL errada ou SUPABASE_ANON_KEY inválida)."
+            exit 1
+          fi
+
+          # 2) Força uma consulta leve até o PostgreSQL (200 via RLS ou 401/403 se anon tiver REVOKE)
+          DB_STATUS=$(curl -sS -o /dev/null -w "%{http_code}" \
+            --max-time 30 --retry 2 --retry-delay 5 \
+            -H "apikey: $SUPABASE_ANON_KEY" \
+            -H "Authorization: Bearer $SUPABASE_ANON_KEY" \
+            "$BASE_URL/rest/v1/user_settings?select=id&limit=1")
+
+          echo "PostgreSQL query HTTP: $DB_STATUS"
+
+          if [ "$DB_STATUS" -eq 200 ] || [ "$DB_STATUS" -eq 206 ] || [ "$DB_STATUS" -eq 401 ] || [ "$DB_STATUS" -eq 403 ]; then
+            echo "Keep-alive concluído com sucesso."
+            exit 0
+          fi
+
+          echo "Resposta inesperada do banco: HTTP $DB_STATUS"
+          exit 1
