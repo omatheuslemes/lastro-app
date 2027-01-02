@@ -19,7 +19,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: { default: "Lastro", template: "%s Â· Lastro" },
+  title: { default: "Lastro", template: "%s · Lastro" },
   description: "Acompanhamento pessoal da sua carteira de investimentos.",
   applicationName: "Lastro",
   appleWebApp: {

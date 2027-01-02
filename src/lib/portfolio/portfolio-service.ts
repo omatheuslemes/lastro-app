@@ -1,5 +1,7 @@
 import "server-only";
 
+import { cache } from "react";
+
 import { calculateFixedIncomePosition } from "@/lib/market/fixed-income-calc";
 import { isMarketOpen, shouldRefreshQuote } from "@/lib/market/market-hours";
 import {
@@ -150,117 +152,78 @@ async function fetchMacroRatesSince(
     return [];
   }
 
-  const rows: MacroRatesCache[] = [];
+  const needsPriorTarget = seriesCodes.includes(432);
 
-  for (let page = 0; page < MACRO_MAX_PAGES; page++) {
-    const from = page * MACRO_PAGE_SIZE;
-    const to = from + MACRO_PAGE_SIZE - 1;
-
-    const { data, error } = await supabase
+  // Dispara a página 0 e (quando necessário) a meta Selic vigente anterior em paralelo.
+  const [firstPageRes, priorTargetRes] = await Promise.all([
+    supabase
       .from("macro_rates_cache")
       .select("series_code, ref_date, rate_value, updated_at")
       .in("series_code", [...seriesCodes])
       .gte("ref_date", minDate)
       .order("ref_date", { ascending: true })
       .order("series_code", { ascending: true })
-      .range(from, to);
+      .range(0, MACRO_PAGE_SIZE - 1),
+    needsPriorTarget
+      ? supabase
+          .from("macro_rates_cache")
+          .select("series_code, ref_date, rate_value, updated_at")
+          .eq("series_code", 432)
+          .lte("ref_date", minDate)
+          .order("ref_date", { ascending: false })
+          .limit(1)
+          .maybeSingle()
+      : Promise.resolve({ data: null }),
+  ]);
 
-    if (error || !Array.isArray(data) || data.length === 0) {
-      break;
-    }
-
-    rows.push(...(data as MacroRatesCache[]));
-    if (data.length < MACRO_PAGE_SIZE) {
-      break;
-    }
+  const rows: MacroRatesCache[] = [];
+  if (priorTargetRes.data) {
+    rows.push(priorTargetRes.data as MacroRatesCache);
   }
 
-  // Garante a meta Selic vigente antes de `minDate` apenas quando a série 432 é usada.
-  if (seriesCodes.includes(432)) {
-    const { data: priorTarget } = await supabase
-      .from("macro_rates_cache")
-      .select("series_code, ref_date, rate_value, updated_at")
-      .eq("series_code", 432)
-      .lte("ref_date", minDate)
-      .order("ref_date", { ascending: false })
-      .limit(1)
-      .maybeSingle();
+  if (
+    !firstPageRes.error &&
+    Array.isArray(firstPageRes.data) &&
+    firstPageRes.data.length > 0
+  ) {
+    rows.push(...(firstPageRes.data as MacroRatesCache[]));
 
-    if (priorTarget) {
-      rows.unshift(priorTarget as MacroRatesCache);
+    if (firstPageRes.data.length >= MACRO_PAGE_SIZE) {
+      for (let page = 1; page < MACRO_MAX_PAGES; page++) {
+        const from = page * MACRO_PAGE_SIZE;
+        const to = from + MACRO_PAGE_SIZE - 1;
+
+        const { data, error } = await supabase
+          .from("macro_rates_cache")
+          .select("series_code, ref_date, rate_value, updated_at")
+          .in("series_code", [...seriesCodes])
+          .gte("ref_date", minDate)
+          .order("ref_date", { ascending: true })
+          .order("series_code", { ascending: true })
+          .range(from, to);
+
+        if (error || !Array.isArray(data) || data.length === 0) {
+          break;
+        }
+
+        rows.push(...(data as MacroRatesCache[]));
+        if (data.length < MACRO_PAGE_SIZE) {
+          break;
+        }
+      }
     }
   }
 
   return rows;
 }
 
-export async function getPortfolioSnapshot(userId: string): Promise<PortfolioSnapshot> {
-  const supabase = await createClient();
-
-  const [variableRes, fixedRes] = await Promise.all([
-    supabase
-      .from("variable_assets")
-      .select(
-        "id, ticker, quote_symbol, name, asset_class, currency, quantity, average_price",
-      )
-      .eq("user_id", userId)
-      .gt("quantity", 0)
-      .order("ticker", { ascending: true }),
-    supabase
-      .from("fixed_income_assets")
-      .select(
-        "id, name, issuer, indexer, rate, invested_amount, applied_at, maturity_at, is_tax_exempt, is_emergency_fund, status, redeemed_amount, redeemed_at, notes",
-      )
-      .eq("user_id", userId)
-      .eq("status", "active")
-      .order("applied_at", { ascending: false }),
-  ]);
-
-  const variableAssets = (variableRes.data ?? []) as VariableAssetSnapshotRow[];
-  const fixedAssets = (fixedRes.data ?? []) as FixedIncomeSnapshotRow[];
-
-  const quoteSymbolsSet = new Set<string>();
-  let hasUsdAsset = false;
-
-  for (const asset of variableAssets) {
-    if (asset.quote_symbol) {
-      quoteSymbolsSet.add(asset.quote_symbol.trim().toUpperCase());
-    }
-    if (asset.currency === "USD") {
-      hasUsdAsset = true;
-    }
-  }
-
-  if (hasUsdAsset) {
-    quoteSymbolsSet.add(FX_USDBRL_SYMBOL);
-  }
-
-  const quoteSymbols = Array.from(quoteSymbolsSet);
-  const requiredMacroSeries =
-    fixedAssets.length > 0 ? resolveRequiredMacroSeries(fixedAssets) : [];
-
-  const [quotesRes, macroRates] = await Promise.all([
-    quoteSymbols.length > 0
-      ? supabase
-          .from("quotes_cache")
-          .select(
-            "symbol, provider, currency, price, previous_close, change_amount, change_percent, market_state, updated_at",
-          )
-          .in("symbol", quoteSymbols)
-      : Promise.resolve({ data: [] as QuoteCacheRow[] }),
-    fixedAssets.length > 0 && requiredMacroSeries.length > 0
-      ? fetchMacroRatesSince(
-          supabase,
-          resolveMacroStartDate(fixedAssets),
-          requiredMacroSeries,
-        )
-      : Promise.resolve([] as MacroRatesCache[]),
-  ]);
-
-  const quotesBySymbol = new Map<string, QuoteCacheRow>();
-  for (const row of (quotesRes.data ?? []) as QuoteCacheRow[]) {
-    quotesBySymbol.set(row.symbol.trim().toUpperCase(), row);
-  }
+function buildPortfolioSnapshotFromRows(
+  variableAssets: readonly VariableAssetSnapshotRow[],
+  fixedAssets: readonly FixedIncomeSnapshotRow[],
+  quotesBySymbol: ReadonlyMap<string, QuoteCacheRow>,
+  macroRates: readonly MacroRatesCache[],
+  hasUsdAsset: boolean,
+): PortfolioSnapshot {
 
   // NUNCA fazemos fetch externo bloqueante (Yahoo/AwesomeAPI/BCB) no SSR:
   // renderizamos imediatamente com o cache disponível e deixamos o
@@ -578,6 +541,118 @@ export async function getPortfolioSnapshot(userId: string): Promise<PortfolioSna
   };
 }
 
+export async function getPortfolioSnapshot(userId: string): Promise<PortfolioSnapshot> {
+  const supabase = await createClient();
+
+  const [variableRes, fixedRes] = await Promise.all([
+    supabase
+      .from("variable_assets")
+      .select(
+        "id, ticker, quote_symbol, name, asset_class, currency, quantity, average_price",
+      )
+      .eq("user_id", userId)
+      .gt("quantity", 0)
+      .order("ticker", { ascending: true }),
+    supabase
+      .from("fixed_income_assets")
+      .select(
+        "id, name, issuer, indexer, rate, invested_amount, applied_at, maturity_at, is_tax_exempt, is_emergency_fund, status, redeemed_amount, redeemed_at, notes",
+      )
+      .eq("user_id", userId)
+      .eq("status", "active")
+      .order("applied_at", { ascending: false }),
+  ]);
+
+  const variableAssets = (variableRes.data ?? []) as VariableAssetSnapshotRow[];
+  const fixedAssets = (fixedRes.data ?? []) as FixedIncomeSnapshotRow[];
+
+  const quoteSymbolsSet = new Set<string>();
+  let hasUsdAsset = false;
+
+  for (const asset of variableAssets) {
+    if (asset.quote_symbol) {
+      quoteSymbolsSet.add(asset.quote_symbol.trim().toUpperCase());
+    }
+    if (asset.currency === "USD") {
+      hasUsdAsset = true;
+    }
+  }
+
+  if (hasUsdAsset) {
+    quoteSymbolsSet.add(FX_USDBRL_SYMBOL);
+  }
+
+  const quoteSymbols = Array.from(quoteSymbolsSet);
+  const requiredMacroSeries =
+    fixedAssets.length > 0 ? resolveRequiredMacroSeries(fixedAssets) : [];
+
+  const [quotesRes, macroRates] = await Promise.all([
+    quoteSymbols.length > 0
+      ? supabase
+          .from("quotes_cache")
+          .select(
+            "symbol, provider, currency, price, previous_close, change_amount, change_percent, market_state, updated_at",
+          )
+          .in("symbol", quoteSymbols)
+      : Promise.resolve({ data: [] as QuoteCacheRow[] }),
+    fixedAssets.length > 0 && requiredMacroSeries.length > 0
+      ? fetchMacroRatesSince(
+          supabase,
+          resolveMacroStartDate(fixedAssets),
+          requiredMacroSeries,
+        )
+      : Promise.resolve([] as MacroRatesCache[]),
+  ]);
+
+  const quotesBySymbol = new Map<string, QuoteCacheRow>();
+  for (const row of (quotesRes.data ?? []) as QuoteCacheRow[]) {
+    quotesBySymbol.set(row.symbol.trim().toUpperCase(), row);
+  }
+
+  return buildPortfolioSnapshotFromRows(
+    variableAssets,
+    fixedAssets,
+    quotesBySymbol,
+    macroRates,
+    hasUsdAsset,
+  );
+}
+
+export interface UserSettingsSnapshotRow {
+  theme: string | null;
+  hide_balances: boolean | null;
+  allocation_preset: string | null;
+  allocation_targets: Record<string, number> | null;
+  strategy_mode: string | null;
+  patrimony_goal_brl: number | null;
+  monthly_contribution_brl: number | null;
+  cash_carryover_brl: number | null;
+  checklist_state: ChecklistState | Record<string, unknown> | null;
+}
+
+/**
+ * Deduplica a leitura de `user_settings` dentro do mesmo ciclo de renderização RSC
+ * (compartilhado entre `(app)/layout.tsx` e páginas filhas).
+ */
+export const getCachedUserSettings = cache(
+  async (userId: string): Promise<UserSettingsSnapshotRow | null> => {
+    const supabase = await createClient();
+    const { data, error } = await supabase
+      .from("user_settings")
+      .select(
+        "theme, hide_balances, allocation_preset, allocation_targets, strategy_mode, patrimony_goal_brl, monthly_contribution_brl, cash_carryover_brl, checklist_state",
+      )
+      .eq("user_id", userId)
+      .limit(1);
+
+    if (error || !data || data.length === 0) {
+      return null;
+    }
+
+    return data[0] as UserSettingsSnapshotRow;
+  },
+);
+
 export interface UserAllocationSettings {
   preset: AllocationPresetId | null;
   targets: AllocationTargetsMap | null;
@@ -588,20 +663,11 @@ export interface UserAllocationSettings {
   checklistState: NormalizedChecklistState;
 }
 
-export async function getUserAllocationSettings(
-  userId: string,
-): Promise<UserAllocationSettings> {
-  const todayIso = getTodayIsoSaoPaulo();
-  const supabase = await createClient();
-  const { data, error } = await supabase
-    .from("user_settings")
-    .select(
-      "allocation_preset, allocation_targets, strategy_mode, patrimony_goal_brl, monthly_contribution_brl, cash_carryover_brl, checklist_state",
-    )
-    .eq("user_id", userId)
-    .limit(1);
-
-  if (error || !data || data.length === 0) {
+function buildUserAllocationSettingsFromRow(
+  row: UserSettingsSnapshotRow | null,
+  todayIso: string,
+): UserAllocationSettings {
+  if (!row) {
     return {
       preset: null,
       targets: null,
@@ -613,7 +679,6 @@ export async function getUserAllocationSettings(
     };
   }
 
-  const row = data[0];
   const strategyMode: StrategyMode =
     row.strategy_mode === "assets" ? "assets" : "classes";
 
@@ -626,14 +691,9 @@ export async function getUserAllocationSettings(
   const rawCarryover = safeFinite(row.cash_carryover_brl, 0);
   const cashCarryoverBrl = rawCarryover >= 0 ? rawCarryover : 0;
 
-  const checklistState = normalizeChecklistState(
-    row.checklist_state as ChecklistState | Record<string, unknown> | null | undefined,
-    todayIso,
-  );
+  const checklistState = normalizeChecklistState(row.checklist_state, todayIso);
 
-  const targets = parseStoredAllocationTargets(
-    row.allocation_targets as Record<string, number> | null | undefined,
-  );
+  const targets = parseStoredAllocationTargets(row.allocation_targets);
 
   let preset: AllocationPresetId | null = null;
   if (targets) {
@@ -658,6 +718,14 @@ export async function getUserAllocationSettings(
   };
 }
 
+export async function getUserAllocationSettings(
+  userId: string,
+): Promise<UserAllocationSettings> {
+  const todayIso = getTodayIsoSaoPaulo();
+  const row = await getCachedUserSettings(userId);
+  return buildUserAllocationSettingsFromRow(row, todayIso);
+}
+
 export interface PlanQuoteEntry {
   priceBrl: number;
   updatedAt: string | null;
@@ -671,32 +739,8 @@ export interface AssetPlanServerData {
   lastPlanQuoteUpdateAt: string | null;
 }
 
-export async function getPortfolioPlanData(
-  userId: string,
-  usdBrlRate?: number | null,
-): Promise<AssetPlanServerData> {
-  const supabase = await createClient();
-  const { data: rawItems, error } = await supabase
-    .from("portfolio_plan_items")
-    .select(
-      "id, user_id, ticker, asset_class, macro_group, subsegment, target_weight, unlock_patrimony_brl, phase_number, vp_per_share, max_pvp, status, notes, created_at, updated_at",
-    )
-    .eq("user_id", userId)
-    .order("phase_number", { ascending: true })
-    .order("unlock_patrimony_brl", { ascending: true })
-    .order("ticker", { ascending: true });
-
-  if (error || !Array.isArray(rawItems) || rawItems.length === 0) {
-    return {
-      items: [],
-      quotesByTicker: {},
-      hasPlanItems: false,
-      missingQuoteCount: 0,
-      lastPlanQuoteUpdateAt: null,
-    };
-  }
-
-  const items: PortfolioPlanItem[] = (rawItems as PortfolioPlanItem[]).map((item) => ({
+function normalizePlanItems(rawItems: readonly PortfolioPlanItem[]): PortfolioPlanItem[] {
+  return rawItems.map((item) => ({
     ...item,
     ticker: item.ticker.trim().toUpperCase(),
     target_weight: safeFinite(item.target_weight, 0),
@@ -711,9 +755,15 @@ export async function getPortfolioPlanData(
         ? safeFinite(item.max_pvp, 0) || null
         : null,
   }));
+}
 
+function resolvePlanSymbols(items: readonly PortfolioPlanItem[]): {
+  symbolByTicker: Map<string, { quoteSymbol: string; currency: "BRL" | "USD" }>;
+  symbols: Set<string>;
+  needsFx: boolean;
+} {
   const symbolByTicker = new Map<string, { quoteSymbol: string; currency: "BRL" | "USD" }>();
-  const symbolsToQuery = new Set<string>();
+  const symbols = new Set<string>();
   let needsFx = false;
 
   for (const item of items) {
@@ -723,7 +773,7 @@ export async function getPortfolioPlanData(
         quoteSymbol: normalized.quoteSymbol,
         currency: normalized.currency,
       });
-      symbolsToQuery.add(normalized.quoteSymbol);
+      symbols.add(normalized.quoteSymbol);
       if (normalized.currency === "USD") {
         needsFx = true;
       }
@@ -732,25 +782,26 @@ export async function getPortfolioPlanData(
     }
   }
 
-  if (needsFx && (!usdBrlRate || usdBrlRate <= 0)) {
-    symbolsToQuery.add(FX_USDBRL_SYMBOL);
-  }
+  return { symbolByTicker, symbols, needsFx };
+}
 
-  const symbolList = Array.from(symbolsToQuery);
-  const { data: quoteRows } =
-    symbolList.length > 0
-      ? await supabase
-          .from("quotes_cache")
-          .select("symbol, currency, price, updated_at")
-          .in("symbol", symbolList)
-      : { data: [] as Pick<QuoteCacheRow, "symbol" | "currency" | "price" | "updated_at">[] };
-
-  const quotesBySymbol = new Map<
+function buildPortfolioPlanDataFromRows(
+  items: PortfolioPlanItem[],
+  symbolByTicker: ReadonlyMap<string, { quoteSymbol: string; currency: "BRL" | "USD" }>,
+  quotesBySymbol: ReadonlyMap<
     string,
     Pick<QuoteCacheRow, "symbol" | "currency" | "price" | "updated_at">
-  >();
-  for (const row of quoteRows ?? []) {
-    quotesBySymbol.set(row.symbol.trim().toUpperCase(), row);
+  >,
+  usdBrlRate?: number | null,
+): AssetPlanServerData {
+  if (items.length === 0) {
+    return {
+      items: [],
+      quotesByTicker: {},
+      hasPlanItems: false,
+      missingQuoteCount: 0,
+      lastPlanQuoteUpdateAt: null,
+    };
   }
 
   const cachedFx = quotesBySymbol.get(FX_USDBRL_SYMBOL);
@@ -812,6 +863,243 @@ export async function getPortfolioPlanData(
     hasPlanItems: items.length > 0,
     missingQuoteCount,
     lastPlanQuoteUpdateAt,
+  };
+}
+
+export async function getPortfolioPlanData(
+  userId: string,
+  usdBrlRate?: number | null,
+): Promise<AssetPlanServerData> {
+  const supabase = await createClient();
+  const { data: rawItems, error } = await supabase
+    .from("portfolio_plan_items")
+    .select(
+      "id, user_id, ticker, asset_class, macro_group, subsegment, target_weight, unlock_patrimony_brl, phase_number, vp_per_share, max_pvp, status, notes, created_at, updated_at",
+    )
+    .eq("user_id", userId)
+    .order("phase_number", { ascending: true })
+    .order("unlock_patrimony_brl", { ascending: true })
+    .order("ticker", { ascending: true });
+
+  if (error || !Array.isArray(rawItems) || rawItems.length === 0) {
+    return {
+      items: [],
+      quotesByTicker: {},
+      hasPlanItems: false,
+      missingQuoteCount: 0,
+      lastPlanQuoteUpdateAt: null,
+    };
+  }
+
+  const items = normalizePlanItems(rawItems as PortfolioPlanItem[]);
+  const { symbolByTicker, symbols, needsFx } = resolvePlanSymbols(items);
+
+  if (needsFx && (!usdBrlRate || usdBrlRate <= 0)) {
+    symbols.add(FX_USDBRL_SYMBOL);
+  }
+
+  const symbolList = Array.from(symbols);
+  const { data: quoteRows } =
+    symbolList.length > 0
+      ? await supabase
+          .from("quotes_cache")
+          .select("symbol, currency, price, updated_at")
+          .in("symbol", symbolList)
+      : { data: [] as Pick<QuoteCacheRow, "symbol" | "currency" | "price" | "updated_at">[] };
+
+  const quotesBySymbol = new Map<
+    string,
+    Pick<QuoteCacheRow, "symbol" | "currency" | "price" | "updated_at">
+  >();
+  for (const row of quoteRows ?? []) {
+    quotesBySymbol.set(row.symbol.trim().toUpperCase(), row);
+  }
+
+  return buildPortfolioPlanDataFromRows(items, symbolByTicker, quotesBySymbol, usdBrlRate);
+}
+
+export interface HomeOverviewData {
+  snapshot: PortfolioSnapshot;
+  monthDividendsBrl: number;
+  pendingDividendsCount: number;
+  missingDividendsFxRate: boolean;
+  allocationSettings: UserAllocationSettings;
+  assetPlanData: AssetPlanServerData;
+}
+
+/**
+ * Carregamento consolidado da Home (`/`): executa todas as leituras em no máximo
+ * 2 ondas paralelas (`Promise.all`), sem duplicar `variable_assets`, `user_settings`,
+ * `quotes_cache` nem varrer o histórico completo de `dividends`.
+ * Nenhuma chamada HTTP externa bloqueia o SSR.
+ */
+export async function getHomeOverviewData(userId: string): Promise<HomeOverviewData> {
+  const supabase = await createClient();
+  const todayIso = getTodayIsoSaoPaulo();
+  const [yearStr, monthStr] = todayIso.split("-");
+  const year = Number(yearStr);
+  const month = Number(monthStr);
+  const monthStart = `${yearStr}-${monthStr}-01`;
+  const nextMonthYear = month === 12 ? year + 1 : year;
+  const nextMonthNum = month === 12 ? 1 : month + 1;
+  const nextMonthStart = `${nextMonthYear}-${String(nextMonthNum).padStart(2, "0")}-01`;
+
+  // Onda 1: todas as queries independentes em paralelo.
+  const [
+    variableRes,
+    fixedRes,
+    settingsRow,
+    planRes,
+    monthDividendsRes,
+    pendingDividendsRes,
+  ] = await Promise.all([
+    supabase
+      .from("variable_assets")
+      .select(
+        "id, ticker, quote_symbol, name, asset_class, currency, quantity, average_price",
+      )
+      .eq("user_id", userId)
+      .gt("quantity", 0)
+      .order("ticker", { ascending: true }),
+    supabase
+      .from("fixed_income_assets")
+      .select(
+        "id, name, issuer, indexer, rate, invested_amount, applied_at, maturity_at, is_tax_exempt, is_emergency_fund, status, redeemed_amount, redeemed_at, notes",
+      )
+      .eq("user_id", userId)
+      .eq("status", "active")
+      .order("applied_at", { ascending: false }),
+    getCachedUserSettings(userId),
+    supabase
+      .from("portfolio_plan_items")
+      .select(
+        "id, user_id, ticker, asset_class, macro_group, subsegment, target_weight, unlock_patrimony_brl, phase_number, vp_per_share, max_pvp, status, notes, created_at, updated_at",
+      )
+      .eq("user_id", userId)
+      .order("phase_number", { ascending: true })
+      .order("unlock_patrimony_brl", { ascending: true })
+      .order("ticker", { ascending: true }),
+    supabase
+      .from("dividends")
+      .select("total_net_amount, currency")
+      .eq("user_id", userId)
+      .eq("status", "confirmed")
+      .gte("payment_date", monthStart)
+      .lt("payment_date", nextMonthStart),
+    supabase
+      .from("dividends")
+      .select("id", { count: "exact", head: true })
+      .eq("user_id", userId)
+      .eq("status", "pending_confirmation"),
+  ]);
+
+  const variableAssets = (variableRes.data ?? []) as VariableAssetSnapshotRow[];
+  const fixedAssets = (fixedRes.data ?? []) as FixedIncomeSnapshotRow[];
+  const planItems =
+    !planRes.error && Array.isArray(planRes.data)
+      ? normalizePlanItems(planRes.data as PortfolioPlanItem[])
+      : [];
+  const monthDividendRows = (monthDividendsRes.data ?? []) as {
+    total_net_amount: number | null;
+    currency: string | null;
+  }[];
+  const pendingDividendsCount = pendingDividendsRes.count ?? 0;
+
+  const quoteSymbolsSet = new Set<string>();
+  let hasUsdVariableAsset = false;
+
+  for (const asset of variableAssets) {
+    if (asset.quote_symbol) {
+      quoteSymbolsSet.add(asset.quote_symbol.trim().toUpperCase());
+    }
+    if (asset.currency === "USD") {
+      hasUsdVariableAsset = true;
+    }
+  }
+
+  const {
+    symbolByTicker: planSymbolByTicker,
+    symbols: planSymbols,
+    needsFx: planNeedsFx,
+  } = resolvePlanSymbols(planItems);
+  for (const sym of planSymbols) {
+    quoteSymbolsSet.add(sym);
+  }
+
+  const hasUsdMonthDividend = monthDividendRows.some((row) => row.currency === "USD");
+  if (hasUsdVariableAsset || planNeedsFx || hasUsdMonthDividend) {
+    quoteSymbolsSet.add(FX_USDBRL_SYMBOL);
+  }
+
+  const quoteSymbols = Array.from(quoteSymbolsSet);
+  const requiredMacroSeries =
+    fixedAssets.length > 0 ? resolveRequiredMacroSeries(fixedAssets) : [];
+
+  // Onda 2: uma única consulta consolidada em `quotes_cache` + taxas macro em paralelo.
+  const [quotesRes, macroRates] = await Promise.all([
+    quoteSymbols.length > 0
+      ? supabase
+          .from("quotes_cache")
+          .select(
+            "symbol, provider, currency, price, previous_close, change_amount, change_percent, market_state, updated_at",
+          )
+          .in("symbol", quoteSymbols)
+      : Promise.resolve({ data: [] as QuoteCacheRow[] }),
+    fixedAssets.length > 0 && requiredMacroSeries.length > 0
+      ? fetchMacroRatesSince(
+          supabase,
+          resolveMacroStartDate(fixedAssets),
+          requiredMacroSeries,
+        )
+      : Promise.resolve([] as MacroRatesCache[]),
+  ]);
+
+  const quotesBySymbol = new Map<string, QuoteCacheRow>();
+  for (const row of (quotesRes.data ?? []) as QuoteCacheRow[]) {
+    quotesBySymbol.set(row.symbol.trim().toUpperCase(), row);
+  }
+
+  const snapshot = buildPortfolioSnapshotFromRows(
+    variableAssets,
+    fixedAssets,
+    quotesBySymbol,
+    macroRates,
+    hasUsdVariableAsset,
+  );
+
+  const fxQuote = quotesBySymbol.get(FX_USDBRL_SYMBOL) ?? null;
+  const rawFxPrice = fxQuote ? safeFinite(fxQuote.price, 0) : 0;
+  const effectiveFxRate = rawFxPrice > 0 ? rawFxPrice : null;
+
+  let monthDividendsTotal = 0;
+  for (const row of monthDividendRows) {
+    const amount = safeFinite(row.total_net_amount, 0);
+    if (amount <= 0) continue;
+    if (row.currency === "USD") {
+      monthDividendsTotal += effectiveFxRate ? amount * effectiveFxRate : 0;
+    } else {
+      monthDividendsTotal += amount;
+    }
+  }
+
+  const monthDividendsBrl = Math.round(monthDividendsTotal * 100) / 100;
+  const missingDividendsFxRate = hasUsdMonthDividend && effectiveFxRate === null;
+
+  const allocationSettings = buildUserAllocationSettingsFromRow(settingsRow, todayIso);
+  const assetPlanData = buildPortfolioPlanDataFromRows(
+    planItems,
+    planSymbolByTicker,
+    quotesBySymbol,
+    effectiveFxRate,
+  );
+
+  return {
+    snapshot,
+    monthDividendsBrl,
+    pendingDividendsCount,
+    missingDividendsFxRate,
+    allocationSettings,
+    assetPlanData,
   };
 }
 

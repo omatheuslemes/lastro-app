@@ -145,8 +145,8 @@ export function OverviewView({
     snapshot.totalPatrimonyBrl === 0 && snapshot.totalAssetsCount === 0;
 
   return (
-    <div className="w-full min-w-0 max-w-full space-y-6">
-      {/* Cabeçalho em 1 única linha */}
+    <div className="w-full min-w-0 max-w-full space-y-4 md:space-y-6">
+      {/* Cabeçalho compacto (mobile mostra apenas status discreto; + vive na dock inferior) */}
       <div className="flex items-center justify-between gap-2">
         <div className="min-w-0">
           <h1 className="hidden text-xl font-semibold tracking-tight md:block">
@@ -162,7 +162,13 @@ export function OverviewView({
               <span>O retrato consolidado do seu patrimônio.</span>
             )}
             {snapshot.usdBrlRate !== null && (
-              <span className="font-numeric">
+              <span
+                className={
+                  isPortfolioEmpty && !hasActiveAssetPlan
+                    ? "font-numeric"
+                    : "hidden font-numeric md:inline"
+                }
+              >
                 · USD/BRL {formatBRL(snapshot.usdBrlRate)}
               </span>
             )}
@@ -173,7 +179,7 @@ export function OverviewView({
           type="button"
           size="sm"
           onClick={openDefaultAddDialog}
-          className="shrink-0"
+          className="hidden shrink-0 md:inline-flex"
         >
           <Plus className="size-3.5" />
           Lançar

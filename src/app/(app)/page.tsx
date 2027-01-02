@@ -1,40 +1,35 @@
 import { redirect } from "next/navigation";
+import { Suspense } from "react";
 
+import { OverviewBootSkeleton } from "@/components/overview/overview-boot-skeleton";
 import { OverviewView } from "@/components/overview/overview-view";
 import { PortfolioAutoRefresh } from "@/components/portfolio/portfolio-auto-refresh";
-import { getDividendsOverview } from "@/lib/dividends/dividend-service";
-import {
-  getPortfolioPlanData,
-  getPortfolioSnapshot,
-  getUserAllocationSettings,
-} from "@/lib/portfolio/portfolio-service";
+import { getHomeOverviewData } from "@/lib/portfolio/portfolio-service";
 import { getAuthenticatedUser } from "@/lib/supabase/server";
 
-export default async function VisaoGeralPage() {
-  const user = await getAuthenticatedUser();
-  if (!user) redirect("/login");
-
-  const [snapshot, dividendsOverview, allocationSettings, assetPlanData] =
-    await Promise.all([
-      getPortfolioSnapshot(user.id),
-      getDividendsOverview(user.id),
-      getUserAllocationSettings(user.id),
-      getPortfolioPlanData(user.id),
-    ]);
+async function OverviewContent({ userId }: { userId: string }) {
+  const {
+    snapshot,
+    monthDividendsBrl,
+    pendingDividendsCount,
+    missingDividendsFxRate,
+    allocationSettings,
+    assetPlanData,
+  } = await getHomeOverviewData(userId);
 
   return (
     <>
       <PortfolioAutoRefresh
         enabled={
           snapshot.hasVariableAssets ||
-          dividendsOverview.missingFxRate ||
+          missingDividendsFxRate ||
           assetPlanData.hasPlanItems
         }
       />
       <OverviewView
         snapshot={snapshot}
-        monthDividendsBrl={dividendsOverview.monthTotalBrl}
-        pendingDividendsCount={dividendsOverview.pendingQueue.length}
+        monthDividendsBrl={monthDividendsBrl}
+        pendingDividendsCount={pendingDividendsCount}
         allocationTargets={allocationSettings.targets}
         allocationPreset={allocationSettings.preset}
         strategyMode={allocationSettings.strategyMode}
@@ -44,5 +39,16 @@ export default async function VisaoGeralPage() {
         lastPlanQuoteUpdateAt={assetPlanData.lastPlanQuoteUpdateAt}
       />
     </>
+  );
+}
+
+export default async function VisaoGeralPage() {
+  const user = await getAuthenticatedUser();
+  if (!user) redirect("/login");
+
+  return (
+    <Suspense fallback={<OverviewBootSkeleton />}>
+      <OverviewContent userId={user.id} />
+    </Suspense>
   );
 }
